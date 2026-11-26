@@ -27,6 +27,13 @@ jobs:
       - name: Clone agg-gui sibling
         run: git clone --depth 1 https://github.com/larsbrubaker/agg-gui.git ../agg-gui
 
+      # agg-gui's own path dependencies: its crates point at `../../agg-rust`
+      # and `../../tess2-rust`, so both must sit beside agg-gui as well.
+      - name: Clone agg-rust and tess2-rust siblings
+        run: |
+          git clone --depth 1 https://github.com/larsbrubaker/agg-rust.git ../agg-rust
+          git clone --depth 1 https://github.com/larsbrubaker/tess2-rust.git ../tess2-rust
+
       # Sibling box2d-rust checkout — same pattern; [patch.crates-io] points
       # box2d-rust at `../box2d-rust`. See CLAUDE.md.
       - name: Clone box2d-rust sibling
