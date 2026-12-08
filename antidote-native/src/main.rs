@@ -67,7 +67,7 @@ impl ShellHost for AntidoteHost {
         let work_start = Instant::now();
         ctx.reset(frame.width as f32, frame.height as f32);
         ctx.set_lcd_mode(agg_gui::font_settings::lcd_enabled());
-        // Fixed 1280×720 design canvas: fit it to the window every frame so
+        // The design canvas, wide or upright: fit it to the window every frame so
         // the whole tree lays out in design units (CanvasRoot centers the
         // slack). Layout runs unconditionally — the game animates every frame.
         agg_gui::ux_scale::set_ux_scale(antidote_core::ui::fixed_canvas_ux_scale(

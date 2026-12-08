@@ -35,7 +35,9 @@ use agg_gui::timestep::FixedTimestep;
 pub enum MenuView {
     #[default]
     Main,
-    File,
+    /// The SAVES panel: export or import this device's progress.
+    Saves,
+    /// The HOW TO PLAY panel.
     Help,
 }
 
@@ -62,29 +64,27 @@ pub struct GameModel {
     /// Comparing against it is how entering `LevelComplete` / `GameOver` is
     /// acted on exactly once (see [`GameModel::settle_phase_change`]).
     last_phase: Option<Phase>,
-    /// Which sub-screen of the start menu is showing. `Main` is the default
-    /// Play / Resume / Recent scores view; `File` and `Help` are the
-    /// dropdown-overlays reached from the top menu bar.
+    /// Which sub-screen of the start menu is showing. `Main` is the title
+    /// screen; `Saves` and `Help` are the panels reached from its buttons.
     pub menu_view: MenuView,
-    /// Set to `true` by the File → Export… menu item. The platform shell
+    /// Set to `true` by the Saves panel's EXPORT SAVE row. The platform shell
     /// drains this each frame; on web it triggers a `Blob` download of the
     /// JSON returned by `export_settings_json`. Cleared by the drain.
     pub pending_export: bool,
-    /// Set to `true` by the File → Import… menu item. The platform shell
+    /// Set to `true` by the Saves panel's IMPORT SAVE row. The platform shell
     /// drains this each frame and opens a file picker; the selected file's
     /// JSON is fed back into `apply_settings_json`.
     pub pending_import: bool,
-    /// Set to `true` by the menu bar's Fullscreen button. The platform shell
+    /// Set to `true` by a Fullscreen button. The platform shell
     /// drains this each frame and toggles browser fullscreen — entering if
     /// not currently fullscreen, exiting if so. Cleared by the drain.
     pub pending_fullscreen_toggle: bool,
     /// True when the platform shell reported a mobile/touch environment
-    /// (coarse primary pointer). Drives the rotate-device overlay and
-    /// enter-fullscreen-on-Play. The native shell never sets it.
+    /// (coarse primary pointer). Drives enter-fullscreen-on-Play. The native
+    /// shell never sets it.
     pub is_mobile: bool,
     /// Set on mobile when the player starts or resumes a game. The wasm
-    /// shell drains it and calls `requestFullscreen()` +
-    /// `screen.orientation.lock('landscape')`. Enter-only, unlike
+    /// shell drains it and calls `requestFullscreen()`. Enter-only, unlike
     /// `pending_fullscreen_toggle`. Cleared by the drain.
     pub pending_enter_fullscreen: bool,
     /// Set when the player clicks a hyperlink (currently the Help panel's
@@ -132,8 +132,55 @@ impl GameModel {
         }
     }
 
+    /// Put the game back to "nothing in play": a fresh world at the title
+    /// screen and an empty physics world, built at the field size the dish
+    /// has now so the first level starts at the right shape. Leaks no
+    /// bodies — the old physics world goes with them.
+    pub fn reset_world(&mut self) {
+        let (w, h) = self.physics.next_field;
+        self.physics = PhysicsWorld::new(w, h);
+        self.world = World::new();
+    }
+
+    /// Start a run from level 1 — the PLAY buttons. Forgets any resume
+    /// snapshot, and on a phone asks the shell for fullscreen.
+    pub fn start_new_run(&mut self) {
+        self.clear_saved_session();
+        if self.is_mobile {
+            self.pending_enter_fullscreen = true;
+        }
+        self.session_start_best = self.settings.best_score;
+        crate::game::update::start_new_game(&mut self.world, &mut self.physics);
+    }
+
+    /// Pick up the saved session, if there is one: its level starts afresh
+    /// with the score and lives it was saved with. Returns false when
+    /// nothing was saved.
+    pub fn resume_saved_session(&mut self) -> bool {
+        let Some(saved) = self.settings.saved_session.clone() else {
+            return false;
+        };
+        if self.is_mobile {
+            self.pending_enter_fullscreen = true;
+        }
+        self.session_start_best = self.settings.best_score;
+        self.reset_world();
+        self.world.level = saved.level;
+        self.world.total_score = saved.total_score;
+        self.world.lives = saved.lives;
+        crate::game::level::init_level(&mut self.world, &mut self.physics);
+        true
+    }
+
+    /// Flip the sound setting and keep it. The game has no audio yet; the
+    /// button records what the player wants for when it does.
+    pub fn toggle_muted(&mut self) {
+        self.settings.muted = !self.settings.muted;
+        self.save_settings();
+    }
+
     /// Serialize the current `Settings` to a pretty JSON string. Used by
-    /// the File → Export… flow; the platform shell wraps the result in a
+    /// the Saves panel's export; the platform shell wraps the result in a
     /// download.
     pub fn export_settings_json(&self) -> String {
         serde_json::to_string_pretty(&self.settings).unwrap_or_else(|_| "{}".to_owned())
@@ -154,16 +201,17 @@ impl GameModel {
     }
 
     /// Advance the game by `elapsed` wall-clock seconds: run the fixed
-    /// 60 Hz updates that are due, persist a beaten best score, then act on
-    /// a phase the updates just entered. `GameWidget::paint` calls this once
-    /// per frame before drawing.
+    /// 60 Hz updates that are due, persist a beaten best score or furthest
+    /// level, then act on a phase the updates just entered.
+    /// `GameWidget::paint` calls this once per frame before drawing.
     pub fn advance_frame(&mut self, elapsed: f32) {
         let batch = self.timestep.advance(elapsed);
         for _ in 0..batch.steps {
             update::tick(&mut self.world, &mut self.physics, batch.dt);
         }
-        // Cheap when called every frame — the comparison short-circuits.
+        // Cheap when called every frame — the comparisons short-circuit.
         self.maybe_record_best_score();
+        self.maybe_record_level_reached();
         self.settle_phase_change();
     }
 
@@ -222,6 +270,16 @@ impl GameModel {
     pub fn maybe_record_best_score(&mut self) {
         if self.world.total_score > self.settings.best_score {
             self.settings.best_score = self.world.total_score;
+            self.save_settings();
+        }
+    }
+
+    /// Persist the furthest level reached, once a run has got further than
+    /// any before it. Cheap when called every frame, like
+    /// [`GameModel::maybe_record_best_score`].
+    pub fn maybe_record_level_reached(&mut self) {
+        if self.world.phase != Phase::Start && self.world.level > self.settings.best_level {
+            self.settings.best_level = self.world.level;
             self.save_settings();
         }
     }

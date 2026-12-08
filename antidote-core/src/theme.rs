@@ -2,9 +2,10 @@
 //!
 //! Transcribed from the approved mockups in `docs/New Design/Antidote
 //! Redesign.dc.html` (the design-token sheet at the bottom of that page is
-//! the source of truth). Everything visual — colors, type scale, spacing,
-//! radii, strokes — reads from here so the app matches the mockups from a
-//! single place.
+//! the source of truth) and the later design pass that brightened the dish
+//! and added the upright layout. Everything visual — colors, type scale,
+//! spacing, radii, strokes — reads from here so the app matches the mockups
+//! from a single place.
 
 use std::sync::Arc;
 
@@ -37,10 +38,32 @@ pub const ARENA_RADIUS: f64 = 20.0;
 pub const GRID_CELL: f64 = 40.0;
 
 // ---------------------------------------------------------------------------
+// Upright canvas (a phone held tall, or any window taller than it is wide)
+// ---------------------------------------------------------------------------
+
+/// The upright canvas is this wide and as tall as the window allows, never
+/// shorter than [`UPRIGHT_MIN_H`]. Its units are the same size as the wide
+/// canvas's on the same phone turned sideways, so a virus is the same size
+/// under the thumb either way.
+pub const UPRIGHT_W: f64 = 720.0;
+/// Bar above the dish: pause, level, lives, score.
+pub const UPRIGHT_TOP_BAR: f64 = 156.0;
+/// Bar below the dish: the antidote meter and the viruses left to cure.
+pub const UPRIGHT_BOTTOM_BAR: f64 = 170.0;
+/// The upright dish is as wide as the canvas; its live area is at least as
+/// tall as the wide dish is wide, and stops growing at the upper bound so a
+/// very tall window does not make the level a different game.
+pub const UPRIGHT_FIELD_MIN_H: f64 = 1016.0;
+pub const UPRIGHT_FIELD_MAX_H: f64 = 1216.0;
+/// Shortest upright canvas: both bars plus the shortest dish.
+pub const UPRIGHT_MIN_H: f64 =
+    UPRIGHT_TOP_BAR + UPRIGHT_BOTTOM_BAR + UPRIGHT_FIELD_MIN_H + 2.0 * ARENA_INSET;
+
+// ---------------------------------------------------------------------------
 // Color tokens
 // ---------------------------------------------------------------------------
 
-/// Canvas background (also the letterbox bars outside the 1280×720 canvas).
+/// Canvas background (also the letterbox bars outside the canvas).
 pub const INK_900: Color = Color::from_rgb8(15, 11, 26);
 /// Playfield dish.
 pub const INK_800: Color = Color::from_rgb8(20, 15, 36);
@@ -73,15 +96,24 @@ pub const CORAL_800: Color = Color::from_rgb8(150, 28, 40);
 pub const AMBER_500: Color = Color::from_rgb8(255, 196, 54);
 /// Best score, celebration gold.
 pub const GOLD_400: Color = Color::from_rgb8(255, 206, 84);
-/// Arena stroke (@0.35), grid (@0.06), confetti.
+/// Gold button hover fill.
+pub const GOLD_300: Color = Color::from_rgb8(255, 221, 128);
+/// Gold button pressed fill.
+pub const GOLD_500: Color = Color::from_rgb8(236, 184, 60);
+/// Gold button hard edge.
+pub const GOLD_700: Color = Color::from_rgb8(176, 128, 20);
+/// Arena stroke (@0.40), grid (@0.07), confetti.
 pub const VIOLET_400: Color = Color::from_rgb8(158, 120, 255);
 
 /// Primary text and icons.
 pub const TEXT_HI: Color = Color::from_rgb8(240, 236, 255);
 /// Body / secondary text.
 pub const TEXT_MID: Color = Color::from_rgb8(178, 168, 210);
-/// Labels, captions.
+/// Faint decoration only (empty life pips, dimmed list rows). Too dark for
+/// words on a rail or panel — use [`TEXT_LABEL`] for those.
 pub const TEXT_LOW: Color = Color::from_rgb8(122, 112, 152);
+/// Small uppercase labels and captions; reads at 4.5:1 on rails and panels.
+pub const TEXT_LABEL: Color = Color::from_rgb8(150, 140, 184);
 
 /// 1px strokes and dividers.
 pub const HAIRLINE: Color = Color::from_rgba8(233, 226, 255, 26);
@@ -91,10 +123,15 @@ pub const SCRIM: Color = Color::from_rgba8(10, 7, 20, 199);
 pub const SCRIM_LIGHT: Color = Color::from_rgba8(10, 7, 20, 115);
 pub const SCRIM_HEAVY: Color = Color::from_rgba8(10, 7, 20, 209);
 
-/// Arena border: violet-400 at 0.35 alpha, 2px.
-pub const ARENA_STROKE: Color = Color::rgba(158.0 / 255.0, 120.0 / 255.0, 1.0, 0.35);
-/// Playfield grid lines: violet tint at 0.06 alpha, 1px.
-pub const GRID_LINE: Color = Color::rgba(180.0 / 255.0, 150.0 / 255.0, 1.0, 0.06);
+/// Arena border: violet-400 at 0.40 alpha, 2px.
+pub const ARENA_STROKE: Color = Color::rgba(158.0 / 255.0, 120.0 / 255.0, 1.0, 0.40);
+/// Playfield grid lines: violet tint at 0.07 alpha, 1px.
+pub const GRID_LINE: Color = Color::rgba(180.0 / 255.0, 150.0 / 255.0, 1.0, 0.07);
+/// Centre of the dish's soft violet glow; it fades to nothing toward the
+/// edges, so the dish reads as lit from above instead of as a black hole.
+pub const DISH_GLOW: Color = Color::rgba(72.0 / 255.0, 54.0 / 255.0, 128.0 / 255.0, 0.42);
+/// Rim of the bubble the player is still growing.
+pub const LIME_RIM_LIVE: Color = Color::from_rgb8(225, 255, 170);
 
 /// Antidote meter fill by value `t` in `0..=1` (thresholds at 34% / 67%).
 pub fn meter_color(t: f32) -> Color {

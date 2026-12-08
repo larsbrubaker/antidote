@@ -26,6 +26,11 @@ pub struct Settings {
     /// Highest total score ever recorded on this device.
     #[serde(default)]
     pub best_score: u64,
+    /// Furthest level ever started on this device. Zero in saves written
+    /// before this was kept — read it through [`Settings::reached_level`],
+    /// which falls back to what the older fields can tell.
+    #[serde(default)]
+    pub best_level: u32,
     /// Most-recent first. Capped at [`MAX_RECENT_SCORES`].
     #[serde(default)]
     pub recent_scores: Vec<ScoreEntry>,
@@ -72,6 +77,17 @@ pub struct SavedSession {
 }
 
 impl Settings {
+    /// The furthest level the player has got to, or 0 if they have not
+    /// played. Saves from before `best_level` existed only know the levels
+    /// in the recent-scores list and the resume snapshot.
+    pub fn reached_level(&self) -> u32 {
+        let recent = self.recent_scores.iter().map(|e| e.level).max();
+        let saved = self.saved_session.as_ref().map(|s| s.level);
+        self.best_level
+            .max(recent.unwrap_or(0))
+            .max(saved.unwrap_or(0))
+    }
+
     /// Record a fresh score in the recent-scores list and bump `best_score`
     /// if it's a new high. Drops the oldest entry once we exceed
     /// [`MAX_RECENT_SCORES`].
@@ -79,6 +95,7 @@ impl Settings {
         if score > self.best_score {
             self.best_score = score;
         }
+        self.best_level = self.best_level.max(level);
         self.recent_scores.insert(0, ScoreEntry { score, level });
         if self.recent_scores.len() > MAX_RECENT_SCORES {
             self.recent_scores.truncate(MAX_RECENT_SCORES);

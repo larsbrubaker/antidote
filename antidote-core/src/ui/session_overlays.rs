@@ -1,35 +1,121 @@
-//! Petri Pop pause / level-complete / game-over overlays.
+//! Petri Pop pause / level-cleared / game-over overlays.
 //!
-//! Split out of [`crate::ui::menu_widget`] (which keeps the main menu) so
-//! both files stay under the project's line-count guardrail. Shares the
-//! same custom-painted look (see [`crate::ui::petri_kit`]) and button kit.
+//! Each is a panel centred on the dish over a scrim that covers the dish
+//! only: the rails (or, upright, the bars) stay lit and live, so the score
+//! and the pause button never disappear behind a menu. They share the
+//! custom-painted look and button kit in [`crate::ui::petri_kit`].
 //!
-//! Coordinates: widget-local Y-up. Design-space "y from top" values from
-//! the mockups convert as `y_up = height - y_top`.
+//! Coordinates: widget-local Y-up. The panels are laid out from their top
+//! edge down, as the mockups are; [`Column`] does the conversion.
 
 use agg_gui::geometry::Size;
-use agg_gui::{DrawCtx, Event, EventResult, Rect, Widget};
+use agg_gui::{DrawCtx, Event, EventResult, Point, Rect, Widget};
 
 use crate::game::state::Phase;
 use crate::game::update;
 use crate::theme::{self, Fonts};
 use crate::ui::game_model::SharedModel;
-use crate::ui::menu_widget::reset_to_start;
+use crate::ui::icons::Icon;
+use crate::ui::layout::{centered_in, CanvasLayout};
 use crate::ui::paint_util::{
     fill_text_centered, fill_text_right, fill_text_tracked, fmt_thousands,
 };
 use crate::ui::petri_kit::{
-    paint_panel, paint_playfield_scrim, swallow_mouse, ButtonKind, ButtonSet, KitButton,
+    paint_caps, paint_card, paint_heading, paint_panel, paint_pill, paint_scrim, swallow_mouse,
+    ButtonKind, ButtonSet, KitButton,
 };
 
-/// Center panel geometry shared by pause / level-complete / game-over.
-fn centered_panel(bounds: Rect, panel_w: f64, panel_h: f64) -> Rect {
-    Rect::new(
-        (bounds.width - panel_w) * 0.5,
-        (bounds.height - panel_h) * 0.5,
-        panel_w,
-        panel_h,
-    )
+/// Space between a panel's edge and its contents.
+const PAD: f64 = 36.0;
+
+/// A panel measured from its top edge down, the way the mockups give it.
+#[derive(Clone, Copy)]
+struct Column {
+    panel: Rect,
+}
+
+impl Column {
+    /// A `w`×`h` panel centred on the dish of a canvas with these `bounds`.
+    fn on_dish(bounds: Rect, w: f64, h: f64) -> Self {
+        Self {
+            panel: centered_in(CanvasLayout::of(bounds).dish(), w, h),
+        }
+    }
+    fn cx(&self) -> f64 {
+        self.panel.x + self.panel.width * 0.5
+    }
+    /// Widget Y for a point `from_top` below the panel's top edge.
+    fn y(&self, from_top: f64) -> f64 {
+        self.panel.y + self.panel.height - from_top
+    }
+    /// A full-width row `h` tall whose top is `from_top` below the panel's.
+    fn row(&self, from_top: f64, h: f64) -> Rect {
+        Rect::new(
+            self.panel.x + PAD,
+            self.y(from_top + h),
+            self.panel.width - 2.0 * PAD,
+            h,
+        )
+    }
+}
+
+fn in_dish(bounds: Rect, p: Point) -> bool {
+    CanvasLayout::of(bounds).in_dish(p)
+}
+
+fn scrim_dish(ctx: &mut dyn DrawCtx, bounds: Rect, alpha: f32) {
+    paint_scrim(ctx, CanvasLayout::of(bounds).dish(), alpha);
+}
+
+/// Small rectangles of confetti scattered round the dish's centre. Offsets
+/// are given for the wide dish and spread to fit whichever dish is showing.
+fn paint_confetti(ctx: &mut dyn DrawCtx, bounds: Rect, time: f32, bits: &[Confetto]) {
+    let dish = CanvasLayout::of(bounds).dish();
+    let (cx, cy) = (dish.x + dish.width * 0.5, dish.y + dish.height * 0.5);
+    let (kx, ky) = (
+        dish.width / theme::PLAYFIELD_W,
+        dish.height / theme::PLAYFIELD_H,
+    );
+    for (i, c) in bits.iter().enumerate() {
+        let sway = (time * 1.6 + i as f32 * 1.9).sin() as f64;
+        ctx.save();
+        ctx.translate(cx + c.dx * kx, cy - c.dy_down * ky + sway * 4.0);
+        ctx.rotate((c.turn_deg + sway * 14.0).to_radians());
+        ctx.set_fill_color(c.color);
+        ctx.begin_path();
+        ctx.rounded_rect(-c.w * 0.5, -c.h * 0.5, c.w, c.h, 2.0);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+/// One piece of confetti: where it sits from the dish's centre (on the wide
+/// dish, y down), its size, its tilt and its color.
+struct Confetto {
+    dx: f64,
+    dy_down: f64,
+    w: f64,
+    h: f64,
+    turn_deg: f64,
+    color: agg_gui::Color,
+}
+
+const fn bit(
+    dx: f64,
+    dy_down: f64,
+    w: f64,
+    h: f64,
+    turn_deg: f64,
+    color: agg_gui::Color,
+) -> Confetto {
+    Confetto {
+        dx,
+        dy_down,
+        w,
+        h,
+        turn_deg,
+        color,
+    }
 }
 
 // ─── Pause ──────────────────────────────────────────────────────────────────
@@ -54,8 +140,8 @@ impl PauseOverlay {
     }
 }
 
-const PAUSE_W: f64 = 420.0;
-const PAUSE_H: f64 = 330.0;
+const PAUSE_W: f64 = 440.0;
+const PAUSE_H: f64 = 452.0;
 
 impl Widget for PauseOverlay {
     fn type_name(&self) -> &'static str {
@@ -76,77 +162,83 @@ impl Widget for PauseOverlay {
     fn is_visible(&self) -> bool {
         self.model.borrow().world.phase == Phase::Paused
     }
-    /// The rails stay live while paused — only the playfield is claimed.
-    fn hit_test(&self, p: agg_gui::Point) -> bool {
-        p.x >= theme::PLAYFIELD_X
-            && p.x <= self.bounds.width - theme::RAIL_W
-            && p.y >= 0.0
-            && p.y <= self.bounds.height
+    /// The rails stay live while paused — only the dish is claimed.
+    fn hit_test(&self, p: Point) -> bool {
+        in_dish(self.bounds, p)
     }
     fn layout(&mut self, available: Size) -> Size {
-        let panel = centered_panel(
+        let col = Column::on_dish(
             Rect::new(0.0, 0.0, available.width, available.height),
             PAUSE_W,
             PAUSE_H,
         );
         self.buttons.clear();
-        self.buttons.push(KitButton {
-            id: "resume",
-            rect: Rect::new(
-                panel.x + 44.0,
-                panel.y + panel.height - 118.0 - 64.0,
-                PAUSE_W - 88.0,
-                64.0,
-            ),
-            label: "RESUME".into(),
-            kind: ButtonKind::Primary,
-            font_size: 24.0,
-        });
-        self.buttons.push(KitButton {
-            id: "menu",
-            rect: Rect::new(
-                panel.x + 44.0,
-                panel.y + panel.height - 198.0 - 56.0,
-                PAUSE_W - 88.0,
-                56.0,
-            ),
-            label: "BACK TO MENU".into(),
-            kind: ButtonKind::Secondary,
-            font_size: 19.0,
-        });
+        self.buttons.push(KitButton::new(
+            "resume",
+            col.row(146.0, 72.0),
+            "RESUME",
+            ButtonKind::Primary,
+            26.0,
+            Some(Icon::Play),
+        ));
+        self.buttons.push(KitButton::new(
+            "restart",
+            col.row(238.0, 60.0),
+            "RESTART LEVEL",
+            ButtonKind::Secondary,
+            20.0,
+            Some(Icon::Retry),
+        ));
+        self.buttons.push(KitButton::new(
+            "menu",
+            col.row(318.0, 60.0),
+            "BACK TO MENU",
+            ButtonKind::Secondary,
+            20.0,
+            Some(Icon::Back),
+        ));
         available
     }
     fn paint(&mut self, ctx: &mut dyn DrawCtx) {
-        paint_playfield_scrim(ctx, self.bounds, 0.78);
-        let panel = centered_panel(self.bounds, PAUSE_W, PAUSE_H);
-        paint_panel(ctx, panel);
-        ctx.set_font(self.fonts.extrabold_italic.clone());
-        ctx.set_font_size(theme::FS_OVERLAY_TITLE);
-        ctx.set_fill_color(theme::TEXT_HI);
-        fill_text_centered(
+        scrim_dish(ctx, self.bounds, 0.78);
+        let col = Column::on_dish(self.bounds, PAUSE_W, PAUSE_H);
+        paint_panel(ctx, col.panel);
+        paint_heading(
             ctx,
+            &self.fonts,
             "PAUSED",
-            panel.x + panel.width * 0.5,
-            panel.y + panel.height - 40.0 - 42.0,
-            1.0,
+            col.cx(),
+            col.y(80.0),
+            theme::TEXT_HI,
         );
-        ctx.set_font(self.fonts.semibold.clone());
-        ctx.set_font_size(15.0);
-        ctx.set_fill_color(theme::TEXT_LOW);
-        fill_text_centered(
+        let (level, left) = {
+            let w = &self.model.borrow().world;
+            (w.level, w.viruses_left())
+        };
+        paint_caps(
             ctx,
-            "tap the pause button anytime · Esc / P on desktop",
-            panel.x + panel.width * 0.5,
-            panel.y + 26.0,
-            0.0,
+            &self.fonts,
+            &format!("LEVEL {level} \u{b7} {left} TO CURE"),
+            col.cx(),
+            col.y(122.0),
+            theme::TEXT_MID,
         );
         self.buttons.paint(ctx, &self.fonts);
+        ctx.set_font(self.fonts.medium.clone());
+        ctx.set_font_size(theme::FS_CAPTION);
+        ctx.set_fill_color(theme::TEXT_MID);
+        fill_text_centered(ctx, "Esc or P resumes", col.cx(), col.y(412.0), 0.0);
     }
     fn on_event(&mut self, event: &Event) -> EventResult {
         if let Some(id) = self.buttons.on_event(event) {
             match id {
                 "resume" => self.model.borrow_mut().world.phase = Phase::Playing,
-                "menu" => reset_to_start(&self.model),
+                "restart" => {
+                    let mut m = self.model.borrow_mut();
+                    let m = &mut *m;
+                    update::restart_level(&mut m.world, &mut m.physics);
+                }
+                "menu" => self.model.borrow_mut().reset_world(),
                 _ => {}
             }
             return EventResult::Consumed;
@@ -158,7 +250,7 @@ impl Widget for PauseOverlay {
     }
 }
 
-// ─── Level complete ────────────────────────────────────────────────────────
+// ─── Level cleared ─────────────────────────────────────────────────────────
 
 pub struct LevelCompleteOverlay {
     bounds: Rect,
@@ -168,8 +260,17 @@ pub struct LevelCompleteOverlay {
     buttons: ButtonSet,
 }
 
-const LC_W: f64 = 480.0;
-const LC_H: f64 = 380.0;
+const LC_W: f64 = 520.0;
+const LC_H: f64 = 516.0;
+
+const LEVEL_CLEARED_CONFETTI: [Confetto; 6] = [
+    bit(-330.0, -180.0, 12.0, 16.0, 24.0, theme::LIME_500),
+    bit(310.0, -210.0, 10.0, 14.0, -30.0, theme::GOLD_400),
+    bit(380.0, 180.0, 12.0, 16.0, 40.0, theme::CORAL_500),
+    bit(400.0, -30.0, 11.0, 15.0, -18.0, theme::LIME_500),
+    bit(-360.0, 160.0, 9.0, 9.0, 0.0, theme::VIOLET_400),
+    bit(-400.0, -20.0, 8.0, 12.0, 50.0, theme::TEXT_HI),
+];
 
 impl LevelCompleteOverlay {
     pub fn new(model: SharedModel, fonts: Fonts) -> Self {
@@ -180,6 +281,27 @@ impl LevelCompleteOverlay {
             fonts,
             buttons: ButtonSet::default(),
         }
+    }
+
+    /// One line of the score card: a tracked label on the left, a number on
+    /// the right, both on `baseline`.
+    fn score_row(
+        &self,
+        ctx: &mut dyn DrawCtx,
+        card: Rect,
+        baseline: f64,
+        label: &str,
+        value: (&str, f64, agg_gui::Color),
+    ) {
+        ctx.set_font(self.fonts.bold.clone());
+        ctx.set_font_size(theme::FS_LABEL);
+        ctx.set_fill_color(theme::TEXT_LABEL);
+        fill_text_tracked(ctx, label, card.x + 22.0, baseline, 2.5);
+        let (text, size, color) = value;
+        ctx.set_font(self.fonts.extrabold.clone());
+        ctx.set_font_size(size);
+        ctx.set_fill_color(color);
+        fill_text_right(ctx, text, card.x + card.width - 22.0, baseline, 0.0);
     }
 }
 
@@ -202,117 +324,106 @@ impl Widget for LevelCompleteOverlay {
     fn is_visible(&self) -> bool {
         self.model.borrow().world.phase == Phase::LevelComplete
     }
-    fn hit_test(&self, p: agg_gui::Point) -> bool {
-        p.x >= theme::PLAYFIELD_X
-            && p.x <= self.bounds.width - theme::RAIL_W
-            && p.y >= 0.0
-            && p.y <= self.bounds.height
+    fn hit_test(&self, p: Point) -> bool {
+        in_dish(self.bounds, p)
     }
     fn layout(&mut self, available: Size) -> Size {
-        let panel = centered_panel(
+        let col = Column::on_dish(
             Rect::new(0.0, 0.0, available.width, available.height),
             LC_W,
             LC_H,
         );
         self.buttons.clear();
-        self.buttons.push(KitButton {
-            id: "next",
-            rect: Rect::new(panel.x + 48.0, panel.y + 92.0, LC_W - 96.0, 64.0),
-            label: "NEXT LEVEL".into(),
-            kind: ButtonKind::Primary,
-            font_size: 24.0,
-        });
-        self.buttons.push(KitButton {
-            id: "menu",
-            rect: Rect::new(panel.x + 48.0, panel.y + 30.0, LC_W - 96.0, 40.0),
-            label: "BACK TO MENU".into(),
-            kind: ButtonKind::Ghost,
-            font_size: 18.0,
-        });
+        self.buttons.push(KitButton::new(
+            "next",
+            col.row(332.0, 72.0),
+            "NEXT LEVEL",
+            ButtonKind::Primary,
+            26.0,
+            Some(Icon::Play),
+        ));
+        self.buttons.push(KitButton::new(
+            "menu",
+            col.row(424.0, 56.0),
+            "BACK TO MENU",
+            ButtonKind::Secondary,
+            18.0,
+            Some(Icon::Back),
+        ));
         available
     }
     fn paint(&mut self, ctx: &mut dyn DrawCtx) {
-        paint_playfield_scrim(ctx, self.bounds, 0.78);
-        // Static confetti accents around the panel (animated in the polish
-        // pass): small rects + dots in lime / gold / violet / coral.
-        let w = self.bounds.width;
-        let h = self.bounds.height;
-        for (x, y_top, ww, hh, rot, color) in [
-            (500.0, 180.0, 12.0, 16.0, 24.0, theme::LIME_500),
-            (820.0, 150.0, 10.0, 14.0, -30.0, theme::GOLD_400),
-            (900.0, 540.0, 12.0, 16.0, 40.0, theme::CORAL_500),
-            (930.0, 330.0, 11.0, 15.0, -18.0, theme::LIME_500),
-        ] {
-            ctx.save();
-            ctx.translate(x, h - y_top);
-            ctx.rotate(rot * std::f64::consts::PI / 180.0);
-            ctx.set_fill_color(color);
-            ctx.begin_path();
-            ctx.rect(-ww * 0.5, -hh * 0.5, ww, hh);
-            ctx.fill();
-            ctx.restore();
-        }
-        ctx.set_fill_color(theme::VIOLET_400);
-        ctx.begin_path();
-        ctx.circle(400.0, h - 520.0, 5.0);
-        ctx.circle(360.0, h - 300.0, 4.5);
-        ctx.fill();
-        let _ = w;
-
-        let panel = centered_panel(self.bounds, LC_W, LC_H);
-        paint_panel(ctx, panel);
-        let cx = panel.x + panel.width * 0.5;
-        let (level, level_score, total) = {
-            let world = &self.model.borrow().world;
-            (world.level, world.current_level_score(), world.total_score)
+        scrim_dish(ctx, self.bounds, 0.78);
+        let (level, level_score, total, antidote, time) = {
+            let m = self.model.borrow();
+            (
+                m.world.level,
+                m.world.current_level_score(),
+                m.world.total_score,
+                m.world.antidote.clamp(0.0, 1.0),
+                m.epoch.elapsed().as_secs_f32(),
+            )
         };
+        paint_confetti(ctx, self.bounds, time, &LEVEL_CLEARED_CONFETTI);
 
-        ctx.set_font(self.fonts.extrabold_italic.clone());
-        ctx.set_font_size(48.0);
-        ctx.set_fill_color(theme::LIME_500);
-        fill_text_centered(
+        let col = Column::on_dish(self.bounds, LC_W, LC_H);
+        paint_panel(ctx, col.panel);
+        paint_caps(
             ctx,
-            &format!("LEVEL {level} CLEAR!"),
-            cx,
-            panel.y + panel.height - 78.0,
-            0.5,
+            &self.fonts,
+            &format!("LEVEL {level}"),
+            col.cx(),
+            col.y(50.0),
+            theme::TEXT_MID,
+        );
+        paint_heading(
+            ctx,
+            &self.fonts,
+            "DISH CLEARED",
+            col.cx(),
+            col.y(118.0),
+            theme::LIME_500,
         );
 
-        let left = panel.x + 48.0;
-        let right = panel.x + panel.width - 48.0;
-        let mut row_y = panel.y + panel.height - 128.0;
-        ctx.set_font(self.fonts.bold.clone());
-        ctx.set_font_size(theme::FS_LABEL);
-        ctx.set_fill_color(theme::TEXT_LOW);
-        fill_text_tracked(ctx, "LEVEL SCORE", left, row_y, 2.5);
-        ctx.set_font(self.fonts.extrabold.clone());
-        ctx.set_font_size(28.0);
-        ctx.set_fill_color(theme::TEXT_HI);
-        fill_text_right(
+        // The score card. Only what the game really awards is shown as
+        // points; the antidote left is a read-out, not a bonus.
+        let card = col.row(146.0, 166.0);
+        paint_card(ctx, card);
+        self.score_row(
             ctx,
-            &format!("+{}", fmt_thousands(level_score)),
-            right,
-            row_y,
-            0.0,
+            card,
+            col.y(187.0),
+            "VIRUSES CURED",
+            (
+                &format!("+{}", fmt_thousands(level_score)),
+                24.0,
+                theme::TEXT_HI,
+            ),
         );
-
-        row_y -= 22.0;
+        self.score_row(
+            ctx,
+            card,
+            col.y(226.0),
+            "ANTIDOTE LEFT",
+            (
+                &format!("{}%", (antidote * 100.0).round() as u32),
+                24.0,
+                theme::LIME_500,
+            ),
+        );
         ctx.set_stroke_color(theme::HAIRLINE);
         ctx.set_line_width(1.0);
         ctx.begin_path();
-        ctx.move_to(left, row_y);
-        ctx.line_to(right, row_y);
+        ctx.move_to(card.x + 22.0, col.y(242.0));
+        ctx.line_to(card.x + card.width - 22.0, col.y(242.0));
         ctx.stroke();
-
-        row_y -= 42.0;
-        ctx.set_font(self.fonts.bold.clone());
-        ctx.set_font_size(theme::FS_LABEL);
-        ctx.set_fill_color(theme::TEXT_LOW);
-        fill_text_tracked(ctx, "TOTAL", left, row_y, 2.5);
-        ctx.set_font(self.fonts.extrabold.clone());
-        ctx.set_font_size(40.0);
-        ctx.set_fill_color(theme::TEXT_HI);
-        fill_text_right(ctx, &fmt_thousands(total), right, row_y, 0.0);
+        self.score_row(
+            ctx,
+            card,
+            col.y(286.0),
+            "TOTAL",
+            (&fmt_thousands(total), 34.0, theme::TEXT_HI),
+        );
 
         self.buttons.paint(ctx, &self.fonts);
     }
@@ -324,7 +435,7 @@ impl Widget for LevelCompleteOverlay {
                     let m = &mut *m;
                     update::advance_to_next_level(&mut m.world, &mut m.physics);
                 }
-                "menu" => reset_to_start(&self.model),
+                "menu" => self.model.borrow_mut().reset_world(),
                 _ => {}
             }
             return EventResult::Consumed;
@@ -346,8 +457,22 @@ pub struct GameOverOverlay {
     buttons: ButtonSet,
 }
 
-const GO_W: f64 = 480.0;
-const GO_H: f64 = 420.0;
+const GO_W: f64 = 520.0;
+/// Panel height without the NEW BEST pill; the pill and its gap add
+/// [`GO_PILL`].
+const GO_H: f64 = 434.0;
+const GO_PILL: f64 = 50.0;
+
+const NEW_BEST_CONFETTI: [Confetto; 8] = [
+    bit(-340.0, -240.0, 10.0, 18.0, 20.0, theme::GOLD_400),
+    bit(-270.0, 60.0, 8.0, 14.0, -30.0, theme::LIME_500),
+    bit(-380.0, 200.0, 12.0, 8.0, 12.0, theme::GOLD_400),
+    bit(340.0, -220.0, 10.0, 16.0, 40.0, theme::LIME_500),
+    bit(380.0, 20.0, 8.0, 14.0, -15.0, theme::GOLD_400),
+    bit(300.0, 230.0, 12.0, 8.0, 25.0, theme::TEXT_HI),
+    bit(-190.0, -270.0, 8.0, 8.0, 0.0, theme::TEXT_HI),
+    bit(240.0, -290.0, 8.0, 12.0, 60.0, theme::GOLD_400),
+];
 
 impl GameOverOverlay {
     pub fn new(model: SharedModel, fonts: Fonts) -> Self {
@@ -363,6 +488,12 @@ impl GameOverOverlay {
     fn is_new_best(&self) -> bool {
         let m = self.model.borrow();
         m.world.total_score > 0 && m.world.total_score > m.session_start_best
+    }
+
+    /// The panel, and how far its contents are pushed down by the pill.
+    fn column(&self, bounds: Rect) -> (Column, f64) {
+        let shift = if self.is_new_best() { GO_PILL } else { 0.0 };
+        (Column::on_dish(bounds, GO_W, GO_H + shift), shift)
     }
 }
 
@@ -385,120 +516,103 @@ impl Widget for GameOverOverlay {
     fn is_visible(&self) -> bool {
         self.model.borrow().world.phase == Phase::GameOver
     }
-    fn hit_test(&self, p: agg_gui::Point) -> bool {
-        p.x >= theme::PLAYFIELD_X
-            && p.x <= self.bounds.width - theme::RAIL_W
-            && p.y >= 0.0
-            && p.y <= self.bounds.height
+    fn hit_test(&self, p: Point) -> bool {
+        in_dish(self.bounds, p)
     }
     fn layout(&mut self, available: Size) -> Size {
-        let panel = centered_panel(
-            Rect::new(0.0, 0.0, available.width, available.height),
-            GO_W,
-            GO_H,
-        );
+        let new_best = self.is_new_best();
+        let (col, shift) = self.column(Rect::new(0.0, 0.0, available.width, available.height));
         self.buttons.clear();
-        self.buttons.push(KitButton {
-            id: "again",
-            rect: Rect::new(panel.x + 48.0, panel.y + 96.0, GO_W - 96.0, 64.0),
-            label: "PLAY AGAIN".into(),
-            kind: ButtonKind::Primary,
-            font_size: 24.0,
-        });
-        self.buttons.push(KitButton {
-            id: "menu",
-            rect: Rect::new(panel.x + 48.0, panel.y + 34.0, GO_W - 96.0, 40.0),
-            label: "BACK TO MENU".into(),
-            kind: ButtonKind::Ghost,
-            font_size: 18.0,
-        });
+        self.buttons.push(KitButton::new(
+            "again",
+            col.row(250.0 + shift, 72.0),
+            "PLAY AGAIN",
+            if new_best {
+                ButtonKind::Gold
+            } else {
+                ButtonKind::Primary
+            },
+            26.0,
+            Some(Icon::Retry),
+        ));
+        self.buttons.push(KitButton::new(
+            "menu",
+            col.row(342.0 + shift, 56.0),
+            "BACK TO MENU",
+            ButtonKind::Secondary,
+            18.0,
+            Some(Icon::Back),
+        ));
         available
     }
     fn paint(&mut self, ctx: &mut dyn DrawCtx) {
-        paint_playfield_scrim(ctx, self.bounds, 0.82);
+        scrim_dish(ctx, self.bounds, 0.82);
         let new_best = self.is_new_best();
-        let panel = centered_panel(self.bounds, GO_W, GO_H);
-        let cx = panel.x + panel.width * 0.5;
-        let cy = panel.y + panel.height * 0.5;
-
-        if new_best {
-            // Gold celebration rings + confetti accents behind the panel.
-            for (r, a) in [(280.0, 0.28), (350.0, 0.12)] {
-                ctx.set_stroke_color(theme::GOLD_400.with_alpha(a));
-                ctx.set_line_width(if a > 0.2 { 3.0 } else { 2.0 });
-                ctx.begin_path();
-                ctx.circle(cx, cy, r);
-                ctx.stroke();
-            }
-            for (x, y_top, rot, a) in [
-                (460.0, 140.0, 24.0, 1.0),
-                (830.0, 170.0, -35.0, 0.7),
-                (880.0, 540.0, 48.0, 1.0),
-            ] {
-                ctx.save();
-                ctx.translate(x, self.bounds.height - y_top);
-                ctx.rotate(rot * std::f64::consts::PI / 180.0);
-                ctx.set_fill_color(theme::GOLD_400.with_alpha(a));
-                ctx.begin_path();
-                ctx.rect(-6.0, -8.0, 12.0, 16.0);
-                ctx.fill();
-                ctx.restore();
-            }
-        }
-
-        // Panel — gold border on a new best.
-        crate::ui::paint_util::raised_rect(
-            ctx,
-            panel,
-            theme::RADIUS_PANEL,
-            8.0,
-            theme::INK_700,
-            theme::EDGE_950,
-            Some(if new_best {
-                theme::GOLD_400.with_alpha(0.45)
-            } else {
-                theme::HAIRLINE
-            }),
-        );
-
-        let (score, prev_best) = {
+        let (score, prev_best, best, level, time) = {
             let m = self.model.borrow();
-            (m.world.total_score, m.session_start_best)
-        };
-
-        let mut y = panel.y + panel.height - 56.0;
-        ctx.set_font(self.fonts.bold.clone());
-        ctx.set_font_size(18.0);
-        ctx.set_fill_color(theme::TEXT_MID);
-        fill_text_centered(ctx, "GAME OVER", cx, y, 4.0);
-
-        if new_best {
-            y -= 52.0;
-            ctx.set_font(self.fonts.extrabold_italic.clone());
-            ctx.set_font_size(54.0);
-            ctx.set_fill_color(theme::GOLD_400);
-            fill_text_centered(ctx, "NEW BEST! \u{2605}", cx, y, 0.0);
-        }
-
-        y -= 70.0;
-        ctx.set_font(self.fonts.extrabold.clone());
-        ctx.set_font_size(if new_best { 72.0 } else { 64.0 });
-        ctx.set_fill_color(theme::TEXT_HI);
-        fill_text_centered(ctx, &fmt_thousands(score), cx, y, 0.0);
-
-        y -= 30.0;
-        ctx.set_font(self.fonts.semibold.clone());
-        ctx.set_font_size(16.0);
-        ctx.set_fill_color(theme::TEXT_LOW);
-        let caption = if new_best {
-            format!("previous best {}", fmt_thousands(prev_best))
-        } else {
-            format!(
-                "best {}",
-                fmt_thousands(self.model.borrow().settings.best_score)
+            (
+                m.world.total_score,
+                m.session_start_best,
+                m.settings.best_score,
+                m.world.level,
+                m.epoch.elapsed().as_secs_f32(),
             )
         };
-        fill_text_centered(ctx, &caption, cx, y, 0.0);
+        if new_best {
+            paint_confetti(ctx, self.bounds, time, &NEW_BEST_CONFETTI);
+        }
+
+        let (col, shift) = self.column(self.bounds);
+        paint_panel(ctx, col.panel);
+        let cx = col.cx();
+
+        if new_best {
+            ctx.set_font(self.fonts.extrabold.clone());
+            ctx.set_font_size(theme::FS_CAPTION);
+            let text = "NEW BEST";
+            let w = crate::ui::paint_util::measure_tracked(ctx, text, 2.5) + 32.0;
+            paint_pill(
+                ctx,
+                Rect::new(cx - w * 0.5, col.y(66.0), w, 30.0),
+                theme::GOLD_400.with_alpha(0.14),
+                theme::GOLD_400.with_alpha(0.6),
+            );
+            ctx.set_fill_color(theme::GOLD_400);
+            fill_text_centered(ctx, text, cx, col.y(56.5), 2.5);
+        }
+
+        paint_heading(
+            ctx,
+            &self.fonts,
+            "GAME OVER",
+            cx,
+            col.y(80.0 + shift),
+            theme::TEXT_HI,
+        );
+
+        ctx.set_font(self.fonts.extrabold.clone());
+        ctx.set_font_size(if new_best { 84.0 } else { 72.0 });
+        ctx.set_fill_color(if new_best {
+            theme::GOLD_400
+        } else {
+            theme::TEXT_HI
+        });
+        fill_text_centered(ctx, &fmt_thousands(score), cx, col.y(180.0 + shift), 0.0);
+
+        let mut line = format!("REACHED LEVEL {level}");
+        if new_best && prev_best > 0 {
+            line.push_str(&format!(" \u{b7} BEAT {}", fmt_thousands(prev_best)));
+        } else if !new_best && best > 0 {
+            line.push_str(&format!(" \u{b7} BEST {}", fmt_thousands(best)));
+        }
+        paint_caps(
+            ctx,
+            &self.fonts,
+            &line,
+            cx,
+            col.y(226.0 + shift),
+            theme::TEXT_MID,
+        );
 
         self.buttons.paint(ctx, &self.fonts);
     }
@@ -514,7 +628,7 @@ impl Widget for GameOverOverlay {
                     let m = &mut *m;
                     update::start_new_game(&mut m.world, &mut m.physics);
                 }
-                "menu" => reset_to_start(&self.model),
+                "menu" => self.model.borrow_mut().reset_world(),
                 _ => {}
             }
             return EventResult::Consumed;

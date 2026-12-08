@@ -1,7 +1,6 @@
-//! `LifeLostOverlay` — the Petri Pop life-lost interstitial (design screen
-//! 06): a coral vignette pulses over the playfield while "−1 LIFE" floats up
-//! from the death point with a "N LEFT — BREATHE" caption. Purely visual;
-//! input stays live.
+//! `LifeLostOverlay` — the moment after a life is lost: a coral vignette
+//! pulses over the dish while "−1 LIFE" floats up from where the bubble
+//! burst, with a "N LEFT — BREATHE" caption. Purely visual; input stays live.
 
 use agg_gui::geometry::Size;
 use agg_gui::paints::RadialGradientPaint;
@@ -11,7 +10,8 @@ use crate::game::state::Phase;
 use crate::game::update::LIFE_LOST_DURATION;
 use crate::theme::{self, Fonts};
 use crate::ui::game_model::SharedModel;
-use crate::ui::game_widget::arena_letterbox;
+use crate::ui::game_widget::field_letterbox;
+use crate::ui::layout::CanvasLayout;
 use crate::ui::paint_util::fill_text_centered;
 
 /// How far the text block rises over the interstitial (design units).
@@ -59,30 +59,30 @@ impl Widget for LifeLostOverlay {
     }
 
     fn paint(&mut self, ctx: &mut dyn DrawCtx) {
-        let (death, lives, elapsed) = {
+        let (death, lives, elapsed, field) = {
             let m = self.model.borrow();
             (
                 m.world.last_life_lost_at,
                 m.world.lives,
                 m.world.phase_elapsed,
+                m.physics.field(),
             )
         };
         let Some((dx, dy)) = death else {
             return;
         };
 
-        let lb = arena_letterbox(self.bounds.width, self.bounds.height);
+        let lb = field_letterbox(self.bounds, field);
         if lb.scale <= 0.0 {
             return;
         }
-        // JS-style logical (Y-down) → widget Y-up pixels.
-        let death_x = (lb.offset_x + dx * lb.scale) as f64;
-        let death_y = (lb.offset_y + lb.game_h - dy * lb.scale) as f64;
+        let (death_x, death_y) = lb.to_widget(dx, dy);
+        let dish = CanvasLayout::of(self.bounds).dish();
 
         let t_raw = (elapsed / LIFE_LOST_DURATION).clamp(0.0, 1.0) as f64;
 
-        // Coral vignette over the playfield panel: transparent at the death
-        // point, coral at the panel edge. Alpha ramps 0→1→0 (in 20%,
+        // Coral vignette over the dish: transparent at the death point,
+        // coral at the dish's edge. Alpha ramps 0→1→0 (in 20%,
         // out after 60%).
         let vignette_a = if t_raw < 0.2 {
             t_raw / 0.2
@@ -94,8 +94,7 @@ impl Widget for LifeLostOverlay {
         if vignette_a > 0.0 {
             let peak = 0.26 * vignette_a;
             let coral = theme::CORAL_500;
-            let panel_w = self.bounds.width - 2.0 * theme::RAIL_W;
-            let radius = (panel_w.powi(2) + self.bounds.height.powi(2)).sqrt() * 0.55;
+            let radius = (dish.width.powi(2) + dish.height.powi(2)).sqrt() * 0.55;
             ctx.set_fill_radial_gradient(RadialGradientPaint::centered(
                 death_x,
                 death_y,
@@ -107,7 +106,7 @@ impl Widget for LifeLostOverlay {
                 ],
             ));
             ctx.begin_path();
-            ctx.rect(theme::PLAYFIELD_X, 0.0, panel_w, self.bounds.height);
+            ctx.rect(dish.x, dish.y, dish.width, dish.height);
             ctx.fill();
         }
 
@@ -122,12 +121,9 @@ impl Widget for LifeLostOverlay {
             1.0
         } as f32;
         let base_y = death_y + 90.0 + rise * FLOAT_RISE;
-        // Keep the block inside the playfield panel.
-        let cx = death_x.clamp(
-            theme::PLAYFIELD_X + 140.0,
-            self.bounds.width - theme::RAIL_W - 140.0,
-        );
-        let base_y = base_y.min(self.bounds.height - 80.0);
+        // Keep the block inside the dish.
+        let cx = death_x.clamp(dish.x + 140.0, dish.right() - 140.0);
+        let base_y = base_y.min(dish.top() - 80.0);
 
         ctx.set_font(self.fonts.extrabold_italic.clone());
         ctx.set_font_size(46.0);

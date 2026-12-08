@@ -7,6 +7,9 @@
 //! `font_settings::set_interval`, which is global and bumps the typography
 //! epoch (invalidating every cached Label backbuffer) each time it changes.
 
+use std::sync::Arc;
+
+use agg_gui::text::Font;
 use agg_gui::{Color, DrawCtx, Rect};
 
 /// `12450` → `"12,450"`.
@@ -58,6 +61,96 @@ pub fn fill_text_centered(ctx: &mut dyn DrawCtx, text: &str, cx: f64, y: f64, tr
 pub fn fill_text_right(ctx: &mut dyn DrawCtx, text: &str, right_x: f64, y: f64, tracking: f64) {
     let w = measure_tracked(ctx, text, tracking);
     fill_text_tracked(ctx, text, right_x - w, y, tracking);
+}
+
+/// One stretch of a wrapped paragraph in a single face and color.
+pub struct Run<'a> {
+    pub text: &'a str,
+    pub font: Arc<Font>,
+    pub color: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+}
+
+/// Where a wrapped paragraph goes: `x` is its left edge (or, centred, the
+/// middle of each line), `top_baseline` its first line's baseline (Y-up, so
+/// later lines are lower).
+#[derive(Clone, Copy)]
+pub struct TextBox {
+    pub x: f64,
+    pub top_baseline: f64,
+    pub max_w: f64,
+    pub font_size: f64,
+    pub line_h: f64,
+    pub align: Align,
+}
+
+/// Draw `runs` as one paragraph wrapped at word breaks to `bx.max_w`. A
+/// change of run never forces a break. Returns the last line's baseline.
+pub fn fill_wrapped(ctx: &mut dyn DrawCtx, runs: &[Run], bx: TextBox) -> f64 {
+    // A word, the run it belongs to, its width with and without the space
+    // that follows it.
+    struct Word<'a> {
+        run: usize,
+        text: &'a str,
+        w: f64,
+        w_trimmed: f64,
+    }
+    fn flush(ctx: &mut dyn DrawCtx, runs: &[Run], line: &[Word], bx: &TextBox, baseline: f64) {
+        let Some(last) = line.last() else {
+            return;
+        };
+        let width: f64 = line.iter().map(|w| w.w).sum::<f64>() - (last.w - last.w_trimmed);
+        let mut pen = match bx.align {
+            Align::Left => bx.x,
+            Align::Center => bx.x - width * 0.5,
+        };
+        for word in line {
+            let run = &runs[word.run];
+            ctx.set_font(run.font.clone());
+            ctx.set_font_size(bx.font_size);
+            ctx.set_fill_color(run.color);
+            ctx.fill_text(word.text, pen, baseline);
+            pen += word.w;
+        }
+    }
+
+    let mut baseline = bx.top_baseline;
+    let mut line: Vec<Word> = Vec::new();
+    let mut line_w = 0.0;
+    for (i, run) in runs.iter().enumerate() {
+        ctx.set_font(run.font.clone());
+        ctx.set_font_size(bx.font_size);
+        for text in run.text.split_inclusive(' ') {
+            let w = ctx.measure_text(text).map(|m| m.width).unwrap_or(0.0);
+            let w_trimmed = ctx
+                .measure_text(text.trim_end())
+                .map(|m| m.width)
+                .unwrap_or(0.0);
+            if line_w + w_trimmed > bx.max_w && !line.is_empty() {
+                flush(ctx, runs, &line, &bx, baseline);
+                line.clear();
+                line_w = 0.0;
+                baseline -= bx.line_h;
+                // `flush` changed the font; put this run's back for measuring.
+                ctx.set_font(run.font.clone());
+                ctx.set_font_size(bx.font_size);
+            }
+            line.push(Word {
+                run: i,
+                text,
+                w,
+                w_trimmed,
+            });
+            line_w += w;
+        }
+    }
+    flush(ctx, runs, &line, &bx, baseline);
+    baseline
 }
 
 /// A raised surface in the design language: solid hard-shadow rect offset

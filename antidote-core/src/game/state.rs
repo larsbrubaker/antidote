@@ -38,6 +38,22 @@ pub struct Virus {
     pub body: Option<BodyId>,
 }
 
+impl Virus {
+    /// How far through its cure a boxed-in virus is (0..1), or `None` while
+    /// it is still getting about. A loose virus resets its timer every few
+    /// tenths of a second, so the ring only shows once it has plainly stopped.
+    pub fn cure_progress(&self) -> Option<f32> {
+        const SHOWS_AFTER: f32 = 0.5;
+        (self.stuck_time >= SHOWS_AFTER)
+            .then(|| (self.stuck_time / crate::consts::VIRUS_TRAP_TIME).min(1.0))
+    }
+
+    /// Seconds until a boxed-in virus is cured.
+    pub fn cure_seconds_left(&self) -> f32 {
+        (crate::consts::VIRUS_TRAP_TIME - self.stuck_time).max(0.0)
+    }
+}
+
 /// A virus in the dying-animation transition (alive → dead).
 #[derive(Debug, Clone, Copy)]
 pub struct DyingVirus {
@@ -99,6 +115,15 @@ pub struct PopAnimation {
     pub progress: f32,
 }
 
+/// The points that float up from a virus the moment it is cured.
+#[derive(Debug, Clone, Copy)]
+pub struct ScorePop {
+    pub x: f32,
+    pub y: f32,
+    pub amount: u32,
+    pub progress: f32,
+}
+
 pub struct World {
     pub phase: Phase,
     pub level: u32,
@@ -112,7 +137,11 @@ pub struct World {
     pub dead_viruses: Vec<DeadVirus>,
     pub dying_viruses: Vec<DyingVirus>,
     pub pop_animations: Vec<PopAnimation>,
+    pub score_pops: Vec<ScorePop>,
     pub growing: Option<GrowingBubble>,
+    /// `antidote` as it stood when the growing bubble was started, so the
+    /// meter can show what this one bubble has cost so far.
+    pub growing_start_antidote: f32,
     /// Latest pointer position in JS-style logical coords.
     pub pointer_x: f32,
     pub pointer_y: f32,
@@ -150,7 +179,9 @@ impl World {
             dead_viruses: Vec::new(),
             dying_viruses: Vec::new(),
             pop_animations: Vec::new(),
+            score_pops: Vec::new(),
             growing: None,
+            growing_start_antidote: 1.0,
             pointer_x: 0.0,
             pointer_y: 0.0,
             pointer_down: false,
@@ -165,6 +196,21 @@ impl World {
     /// Score earned in the level currently in progress (or just completed).
     pub fn current_level_score(&self) -> u64 {
         self.total_score.saturating_sub(self.level_start_score)
+    }
+
+    /// The share of the antidote (0..1) the bubble being grown has used so
+    /// far; zero when none is growing.
+    pub fn growing_spend(&self) -> f32 {
+        if self.growing.is_some() {
+            (self.growing_start_antidote - self.antidote).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Viruses still loose in the dish. One that is mid-cure no longer counts.
+    pub fn viruses_left(&self) -> usize {
+        self.viruses.len()
     }
 }
 

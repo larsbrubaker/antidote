@@ -1,26 +1,38 @@
-//! `HudWidget` — the two fixed rails flanking the playfield.
+//! `HudWidget` — the level's read-outs and controls around the dish.
 //!
-//! Petri Pop authors the whole app at a fixed 1280×720 canvas, so the HUD is
-//! one layout, always: a 120-unit rail on each side of the 1040-unit
-//! playfield panel (see `docs/New Design/Antidote Frame.dc.html`).
+//! On the wide canvas they stand in two 120-unit rails:
 //!
-//! - **Left rail**: pause button, LEVEL number, LIVES pips, vertical
-//!   ANTIDOTE pill meter with % readout.
-//! - **Right rail**: fullscreen + mute buttons, SCORE, BEST (gold).
+//! - **Left rail**: pause button, LEVEL number, LIVES pips, the ANTIDOTE
+//!   tube with its % read-out.
+//! - **Right rail**: fullscreen + sound buttons, SCORE, BEST (gold), and at
+//!   the foot the count of viruses still TO CURE.
 //!
-//! The rail buttons are painted + hit-tested here rather than using
+//! On the upright canvas the same things lie along a bar above the dish and
+//! a bar below it; [`crate::ui::hud_upright`] paints those.
+//!
+//! The buttons are painted + hit-tested here rather than using
 //! `agg_gui::widgets::Button` — they're icon buttons with hard shadows and
-//! active states the stock button theme doesn't model. Only the two rail
-//! rects claim pointer events; the playfield in between falls through to
-//! the game canvas underneath.
+//! active states the stock button theme doesn't model. Only the rails (or
+//! bars) claim pointer events; the dish between them falls through to the
+//! game canvas underneath.
 
 use agg_gui::geometry::Size;
 use agg_gui::{Color, DrawCtx, Event, EventResult, MouseButton, Point, Rect, Widget};
 
 use crate::game::state::Phase;
 use crate::theme::{self, Fonts};
+use crate::ui::dish_art::paint_virus_mark;
 use crate::ui::game_model::SharedModel;
-use crate::ui::paint_util::{fill_text_centered, fmt_thousands, measure_tracked, raised_rect};
+use crate::ui::hud_parts::{
+    paint_icon_button, paint_lives_pips, paint_meter, spend_label, ButtonState, MeterAxis,
+};
+use crate::ui::hud_upright;
+use crate::ui::icons::Icon;
+use crate::ui::layout::CanvasLayout;
+use crate::ui::paint_util::{
+    fill_text_centered, fill_text_tracked, fmt_thousands, measure_tracked,
+};
+use crate::ui::petri_kit::{paint_text_pill, PillStyle};
 
 /// Vertical positions (screen-space, top-down) of the rail blocks,
 /// converted to Y-up at paint time. All values in design units.
@@ -33,6 +45,22 @@ pub enum RailButton {
     Pause,
     Fullscreen,
     Mute,
+}
+
+/// What the HUD shows this frame, read from the model in one borrow.
+#[derive(Clone, Copy, Debug)]
+pub struct HudState {
+    pub level: u32,
+    pub lives: u8,
+    pub score: u64,
+    pub best: u64,
+    /// Antidote left, 0..1.
+    pub antidote: f32,
+    /// Antidote the bubble being grown has used so far, 0..1.
+    pub spend: f32,
+    pub to_cure: usize,
+    pub paused: bool,
+    pub muted: bool,
 }
 
 pub struct HudWidget {
@@ -56,35 +84,43 @@ impl HudWidget {
         }
     }
 
+    fn layout_now(&self) -> CanvasLayout {
+        CanvasLayout::of(self.bounds)
+    }
+
     fn right_rail_x(&self) -> f64 {
         self.bounds.width - theme::RAIL_W
     }
 
-    /// Button rects in local Y-up coordinates.
-    fn button_rect(&self, b: RailButton) -> Rect {
+    /// Button rects in local Y-up coordinates; `None` for a button this
+    /// layout has no room for (the upright bars carry only pause — sound and
+    /// fullscreen are on the title screen).
+    fn button_rect(&self, b: RailButton) -> Option<Rect> {
+        if self.layout_now().is_upright() {
+            return (b == RailButton::Pause).then(|| hud_upright::pause_rect(self.bounds));
+        }
         let h = self.bounds.height;
         let y_top = |screen_y: f64| h - screen_y - BTN;
-        match b {
+        let right_x = self.right_rail_x() + (theme::RAIL_W - BTN) * 0.5;
+        Some(match b {
             RailButton::Pause => Rect::new((theme::RAIL_W - BTN) * 0.5, y_top(PAD_TOP), BTN, BTN),
-            RailButton::Fullscreen => Rect::new(
-                self.right_rail_x() + (theme::RAIL_W - BTN) * 0.5,
-                y_top(PAD_TOP),
-                BTN,
-                BTN,
-            ),
-            RailButton::Mute => Rect::new(
-                self.right_rail_x() + (theme::RAIL_W - BTN) * 0.5,
-                y_top(PAD_TOP + BTN + BTN_GAP),
-                BTN,
-                BTN,
-            ),
-        }
+            RailButton::Fullscreen => Rect::new(right_x, y_top(PAD_TOP), BTN, BTN),
+            RailButton::Mute => Rect::new(right_x, y_top(PAD_TOP + BTN + BTN_GAP), BTN, BTN),
+        })
     }
 
     fn button_at(&self, p: Point) -> Option<RailButton> {
         [RailButton::Pause, RailButton::Fullscreen, RailButton::Mute]
             .into_iter()
-            .find(|b| contains(self.button_rect(*b), p))
+            .find(|b| self.button_rect(*b).is_some_and(|r| r.contains(p)))
+    }
+
+    fn button_state(&self, b: RailButton, active: bool) -> ButtonState {
+        ButtonState {
+            hovered: self.hovered == Some(b),
+            pressed: self.pressed == Some(b),
+            active,
+        }
     }
 
     fn activate(&mut self, b: RailButton) {
@@ -96,16 +132,30 @@ impl HudWidget {
                 _ => {}
             },
             RailButton::Fullscreen => m.pending_fullscreen_toggle = true,
-            RailButton::Mute => {
-                m.settings.muted = !m.settings.muted;
-                m.save_settings();
-            }
+            RailButton::Mute => m.toggle_muted(),
         }
     }
-}
 
-fn contains(r: Rect, p: Point) -> bool {
-    p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
+    fn state(&self) -> HudState {
+        let m = self.model.borrow();
+        HudState {
+            level: m.world.level,
+            lives: m.world.lives,
+            score: m.world.total_score,
+            best: m.settings.best_score.max(m.world.total_score),
+            antidote: m.world.antidote.clamp(0.0, 1.0),
+            // Only while the clock runs: under a panel's scrim the read-out
+            // would be half covered, and nothing is being spent.
+            spend: if m.world.phase == Phase::Playing {
+                m.world.growing_spend()
+            } else {
+                0.0
+            },
+            to_cure: m.world.viruses_left(),
+            paused: m.world.phase == Phase::Paused,
+            muted: m.settings.muted,
+        }
+    }
 }
 
 impl Widget for HudWidget {
@@ -133,10 +183,10 @@ impl Widget for HudWidget {
         available
     }
 
-    /// Only the rails claim the pointer; the playfield falls through.
+    /// Only the rails or bars claim the pointer; the dish falls through.
     fn hit_test(&self, local_pos: Point) -> bool {
-        let in_y = local_pos.y >= 0.0 && local_pos.y <= self.bounds.height;
-        in_y && (local_pos.x <= theme::RAIL_W || local_pos.x >= self.right_rail_x())
+        Rect::new(0.0, 0.0, self.bounds.width, self.bounds.height).contains(local_pos)
+            && !self.layout_now().in_dish(local_pos)
     }
 
     fn is_visible(&self) -> bool {
@@ -152,18 +202,12 @@ impl Widget for HudWidget {
     }
 
     fn paint(&mut self, ctx: &mut dyn DrawCtx) {
-        let (level, lives, score, best, antidote, paused, muted) = {
-            let m = self.model.borrow();
-            (
-                m.world.level,
-                m.world.lives,
-                m.world.total_score,
-                m.settings.best_score.max(m.world.total_score),
-                m.world.antidote.clamp(0.0, 1.0),
-                m.world.phase == Phase::Paused,
-                m.settings.muted,
-            )
-        };
+        let s = self.state();
+        if self.layout_now().is_upright() {
+            let pause = self.button_state(RailButton::Pause, s.paused);
+            hud_upright::paint(ctx, &self.fonts, self.bounds, &s, pause);
+            return;
+        }
         let h = self.bounds.height;
         let right_x = self.right_rail_x();
 
@@ -183,29 +227,34 @@ impl Widget for HudWidget {
         ctx.stroke();
 
         // --- Buttons -----------------------------------------------------
-        self.paint_button(ctx, RailButton::Pause, paused, |ctx, r| {
-            paint_pause_icon(ctx, r)
-        });
-        self.paint_button(ctx, RailButton::Fullscreen, false, |ctx, r| {
-            paint_fullscreen_icon(ctx, r)
-        });
-        self.paint_button(ctx, RailButton::Mute, muted, |ctx, r| {
-            paint_speaker_icon(ctx, r, muted)
-        });
+        for (b, icon, active) in [
+            (RailButton::Pause, Icon::Pause, s.paused),
+            (RailButton::Fullscreen, Icon::Fullscreen, false),
+            (
+                RailButton::Mute,
+                if s.muted { Icon::SoundOff } else { Icon::Sound },
+                s.muted,
+            ),
+        ] {
+            if let Some(r) = self.button_rect(b) {
+                paint_icon_button(ctx, r, icon, self.button_state(b, active));
+            }
+        }
 
         // --- Left rail blocks (screen-space y, converted per call) -------
         let cx_l = theme::RAIL_W * 0.5;
-        self.label(ctx, "LEVEL", cx_l, PAD_TOP + BTN + 22.0, theme::TEXT_LOW);
-        self.big_number(ctx, &level.to_string(), cx_l, PAD_TOP + BTN + 64.0, 40.0);
+        self.label(ctx, "LEVEL", cx_l, PAD_TOP + BTN + 22.0, theme::TEXT_LABEL);
+        self.big_number(ctx, &s.level.to_string(), cx_l, PAD_TOP + BTN + 64.0, 40.0);
 
-        self.label(ctx, "LIVES", cx_l, PAD_TOP + BTN + 100.0, theme::TEXT_LOW);
-        paint_lives_pips(ctx, cx_l, h - (PAD_TOP + BTN + 122.0), lives);
+        self.label(ctx, "LIVES", cx_l, PAD_TOP + BTN + 100.0, theme::TEXT_LABEL);
+        paint_lives_pips(ctx, cx_l, h - (PAD_TOP + BTN + 122.0), s.lives, 18.0);
 
         // Antidote block fills the remaining rail height.
+        let meter_color = theme::meter_color(s.antidote);
         let meter_label_y = PAD_TOP + BTN + 156.0;
         ctx.set_font(self.fonts.bold.clone());
         ctx.set_font_size(13.0);
-        ctx.set_fill_color(theme::LIME_500);
+        ctx.set_fill_color(meter_color);
         fill_text_centered(ctx, "ANTIDOTE", cx_l, h - meter_label_y, 2.0);
 
         let pct_baseline_screen = h - 24.0; // 24 up from the bottom edge
@@ -213,24 +262,64 @@ impl Widget for HudWidget {
         let meter_bottom_screen = pct_baseline_screen - 26.0;
         let meter_h = (meter_bottom_screen - meter_top_screen).max(0.0);
         let meter = Rect::new(cx_l - 15.0, h - meter_bottom_screen, 30.0, meter_h);
-        paint_meter(ctx, meter, antidote);
+        paint_meter(ctx, meter, s.antidote, s.spend, MeterAxis::Up);
 
         ctx.set_font(self.fonts.extrabold.clone());
         ctx.set_font_size(18.0);
-        ctx.set_fill_color(theme::meter_color(antidote));
-        let pct = format!("{}%", (antidote * 100.0).round() as u32);
+        ctx.set_fill_color(meter_color);
+        let pct = format!("{}%", (s.antidote * 100.0).round() as u32);
         fill_text_centered(ctx, &pct, cx_l, h - pct_baseline_screen, 0.0);
+
+        // What the bubble being grown has cost, beside the tube at the
+        // level it has drained to.
+        if let Some(text) = spend_label(s.spend) {
+            let y = (meter.y + meter.height * s.antidote as f64)
+                .clamp(meter.y + 14.0, meter.y + meter.height - 14.0);
+            paint_text_pill(
+                ctx,
+                &self.fonts,
+                &text,
+                meter.x + meter.width + 34.0,
+                y,
+                PillStyle {
+                    font_size: 15.0,
+                    text: theme::TEXT_HI,
+                    border: Color::white().with_alpha(0.35),
+                },
+            );
+        }
 
         // --- Right rail blocks -------------------------------------------
         let cx_r = right_x + theme::RAIL_W * 0.5;
         let score_label_y = PAD_TOP + 2.0 * BTN + BTN_GAP + 30.0;
-        self.label(ctx, "SCORE", cx_r, score_label_y, theme::TEXT_LOW);
-        self.big_number(ctx, &fmt_thousands(score), cx_r, score_label_y + 34.0, 30.0);
+        self.label(ctx, "SCORE", cx_r, score_label_y, theme::TEXT_LABEL);
+        self.big_number(
+            ctx,
+            &fmt_thousands(s.score),
+            cx_r,
+            score_label_y + 34.0,
+            30.0,
+        );
 
         let best_label_y = score_label_y + 70.0;
-        self.label(ctx, "BEST", cx_r, best_label_y, theme::TEXT_LOW);
+        self.label(ctx, "BEST", cx_r, best_label_y, theme::TEXT_LABEL);
         ctx.set_fill_color(theme::GOLD_400);
-        self.number(ctx, &fmt_thousands(best), cx_r, best_label_y + 26.0, 20.0);
+        self.number(ctx, &fmt_thousands(s.best), cx_r, best_label_y + 26.0, 20.0);
+
+        // Viruses still loose, at the foot of the rail.
+        self.label(ctx, "TO CURE", cx_r, h - 66.0, theme::TEXT_LABEL);
+        let count = s.to_cure.to_string();
+        ctx.set_font(self.fonts.extrabold.clone());
+        ctx.set_font_size(30.0);
+        let count_w = measure_tracked(ctx, &count, 0.0);
+        let mark_d = 18.0;
+        let group_w = mark_d + 10.0 + count_w;
+        let x0 = cx_r - group_w * 0.5;
+        paint_virus_mark(ctx, x0 + mark_d * 0.5, 28.0 + 11.0, mark_d);
+        ctx.set_font(self.fonts.extrabold.clone());
+        ctx.set_font_size(30.0);
+        ctx.set_fill_color(theme::TEXT_HI);
+        fill_text_tracked(ctx, &count, x0 + mark_d + 10.0, 28.0, 0.0);
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {
@@ -303,182 +392,5 @@ impl HudWidget {
             ctx.set_font_size(size);
         }
         fill_text_centered(ctx, text, cx, self.bounds.height - screen_y, 0.0);
-    }
-
-    fn paint_button(
-        &self,
-        ctx: &mut dyn DrawCtx,
-        b: RailButton,
-        active: bool,
-        icon: impl Fn(&mut dyn DrawCtx, Rect),
-    ) {
-        let mut r = self.button_rect(b);
-        let mut drop = theme::SHADOW_DROP;
-        let mut fill = theme::INK_600;
-        if self.pressed == Some(b) {
-            r.y -= theme::SHADOW_DROP - 1.0; // sink into the shadow
-            drop = 1.0;
-        } else if self.hovered == Some(b) {
-            fill = Color::from_rgb8(48, 37, 80);
-        }
-        let border = if active {
-            Color::rgba(theme::LIME_500.r, theme::LIME_500.g, theme::LIME_500.b, 0.9)
-        } else {
-            theme::HAIRLINE
-        };
-        raised_rect(
-            ctx,
-            r,
-            theme::RADIUS_BUTTON,
-            drop,
-            fill,
-            theme::EDGE_950,
-            Some(border),
-        );
-        icon(ctx, r);
-    }
-}
-
-fn paint_lives_pips(ctx: &mut dyn DrawCtx, cx: f64, y_up_center: f64, lives: u8) {
-    const PIP_D: f64 = 18.0;
-    const GAP: f64 = 8.0;
-    let total = crate::consts::BASE_LIVES as f64;
-    let span = total * PIP_D + (total - 1.0) * GAP;
-    for i in 0..crate::consts::BASE_LIVES {
-        let x = cx - span * 0.5 + i as f64 * (PIP_D + GAP) + PIP_D * 0.5;
-        ctx.begin_path();
-        ctx.circle(x, y_up_center, PIP_D * 0.5);
-        if i < lives {
-            ctx.set_fill_color(theme::LIME_500);
-            ctx.fill();
-        } else {
-            ctx.set_stroke_color(Color::rgba(
-                theme::TEXT_LOW.r,
-                theme::TEXT_LOW.g,
-                theme::TEXT_LOW.b,
-                0.7,
-            ));
-            ctx.set_line_width(2.0);
-            ctx.stroke();
-        }
-    }
-}
-
-/// Vertical pill meter: ink track, hairline border, bottom-up fill in the
-/// threshold color, quarter tick lines.
-fn paint_meter(ctx: &mut dyn DrawCtx, r: Rect, t: f32) {
-    let radius = r.width * 0.5;
-    ctx.set_fill_color(theme::INK_600);
-    ctx.begin_path();
-    ctx.rounded_rect(r.x, r.y, r.width, r.height, radius);
-    ctx.fill();
-    ctx.set_stroke_color(theme::HAIRLINE);
-    ctx.set_line_width(2.0);
-    ctx.begin_path();
-    ctx.rounded_rect(
-        r.x + 1.0,
-        r.y + 1.0,
-        r.width - 2.0,
-        r.height - 2.0,
-        radius - 1.0,
-    );
-    ctx.stroke();
-
-    let fill_h = r.height * t as f64;
-    if fill_h > 1.0 {
-        ctx.set_fill_color(theme::meter_color(t));
-        ctx.begin_path();
-        // Pill-cap the fill; short fills just render as a stubby pill.
-        ctx.rounded_rect(
-            r.x + 2.0,
-            r.y + 2.0,
-            r.width - 4.0,
-            (fill_h - 4.0).max(2.0),
-            radius - 2.0,
-        );
-        ctx.fill();
-    }
-
-    ctx.set_stroke_color(Color::rgba(
-        theme::INK_900.r,
-        theme::INK_900.g,
-        theme::INK_900.b,
-        0.5,
-    ));
-    ctx.set_line_width(1.0);
-    ctx.begin_path();
-    for q in [0.25, 0.5, 0.75] {
-        let y = r.y + r.height * q;
-        ctx.move_to(r.x + 2.0, y);
-        ctx.line_to(r.x + r.width - 2.0, y);
-    }
-    ctx.stroke();
-}
-
-fn paint_pause_icon(ctx: &mut dyn DrawCtx, r: Rect) {
-    let cx = r.x + r.width * 0.5;
-    let cy = r.y + r.height * 0.5;
-    ctx.set_fill_color(theme::TEXT_HI);
-    ctx.begin_path();
-    ctx.rounded_rect(cx - 10.0, cy - 11.0, 7.0, 22.0, 3.0);
-    ctx.rounded_rect(cx + 3.0, cy - 11.0, 7.0, 22.0, 3.0);
-    ctx.fill();
-}
-
-/// Four corner brackets — the classic expand glyph.
-fn paint_fullscreen_icon(ctx: &mut dyn DrawCtx, r: Rect) {
-    let cx = r.x + r.width * 0.5;
-    let cy = r.y + r.height * 0.5;
-    let half = 12.0;
-    let arm = 8.0;
-    ctx.set_stroke_color(theme::TEXT_HI);
-    ctx.set_line_width(3.0);
-    ctx.begin_path();
-    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let corner_x = cx + sx * half;
-        let corner_y = cy + sy * half;
-        ctx.move_to(corner_x - sx * arm, corner_y);
-        ctx.line_to(corner_x, corner_y);
-        ctx.line_to(corner_x, corner_y - sy * arm);
-    }
-    ctx.stroke();
-}
-
-fn paint_speaker_icon(ctx: &mut dyn DrawCtx, r: Rect, muted: bool) {
-    let cx = r.x + r.width * 0.5;
-    let cy = r.y + r.height * 0.5;
-    ctx.set_fill_color(theme::TEXT_HI);
-    // Speaker body: box + cone, mouth at x = cx - 3 opening right. Shifted
-    // 2px left of center so body + waves read centered as a unit.
-    ctx.begin_path();
-    ctx.move_to(cx - 14.0, cy - 4.0);
-    ctx.line_to(cx - 8.0, cy - 4.0);
-    ctx.line_to(cx - 3.0, cy - 10.0);
-    ctx.line_to(cx - 3.0, cy + 10.0);
-    ctx.line_to(cx - 8.0, cy + 4.0);
-    ctx.line_to(cx - 14.0, cy + 4.0);
-    ctx.close_path();
-    ctx.fill();
-    if muted {
-        // Slash across the whole glyph, matching the reference mute icon.
-        ctx.set_stroke_color(theme::TEXT_HI);
-        ctx.set_line_width(3.0);
-        ctx.begin_path();
-        ctx.move_to(cx - 13.0, cy + 12.0);
-        ctx.line_to(cx + 12.0, cy - 12.0);
-        ctx.stroke();
-    } else {
-        // Two sound-wave arcs off the cone mouth. `ccw: true` sweeps the
-        // short way from -0.8 up through 0 to 0.8 (Y-up positive angles are
-        // counterclockwise); `false` here wrapped the long way around and
-        // drew a big "C" over the body.
-        ctx.set_stroke_color(theme::TEXT_HI);
-        ctx.set_line_width(2.5);
-        ctx.begin_path();
-        ctx.arc_to(cx - 3.0, cy, 7.0, -0.8, 0.8, true);
-        ctx.stroke();
-        ctx.begin_path();
-        ctx.arc_to(cx - 3.0, cy, 12.0, -0.8, 0.8, true);
-        ctx.stroke();
     }
 }

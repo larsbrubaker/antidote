@@ -1,45 +1,60 @@
 //! Immediate-mode UI kit for the Petri Pop overlays.
 //!
-//! The redesigned menus are custom-painted panels, not stock agg-gui
-//! widgets: buttons are rounded rects with solid hard-shadow edges, labels
-//! are tracked uppercase, and text renders through the immediate path so it
-//! rasterizes at the physical pixel grid. Overlays own a [`ButtonSet`],
-//! rebuild its rects during `layout`, paint it during `paint`, and translate
-//! clicks back into model mutations via the button ids returned from
-//! [`ButtonSet::on_event`].
+//! The menus are custom-painted panels, not stock agg-gui widgets: buttons
+//! are rounded rects with solid hard-shadow edges, labels are tracked
+//! uppercase with an optional line icon, and text renders through the
+//! immediate path so it rasterizes at the physical pixel grid. Overlays own
+//! a [`ButtonSet`], rebuild its rects during `layout`, paint it during
+//! `paint`, and translate clicks back into model mutations via the button
+//! ids returned from [`ButtonSet::on_event`].
 
 use agg_gui::{Color, DrawCtx, Event, EventResult, MouseButton, Point, Rect};
 
 use crate::theme::{self, Fonts};
-use crate::ui::paint_util::{fill_text_centered, measure_tracked, raised_rect};
+use crate::ui::icons::{paint_icon, Icon};
+use crate::ui::paint_util::{fill_text_centered, fill_text_tracked, measure_tracked, raised_rect};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     /// Lime fill, ink text — the one action we want pressed.
     Primary,
+    /// Gold fill, ink text — the primary action on a celebration screen.
+    Gold,
     /// Ink fill, hairline border — alternate actions.
     Secondary,
-    /// Text only — de-emphasized escape hatches ("BACK TO MENU").
-    Ghost,
-    /// Pill chip with a small leading icon — the main menu's HELP/FILE/
-    /// FULLSCREEN row.
-    Chip(ChipIcon),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ChipIcon {
-    Question,
-    Save,
-    Expand,
 }
 
 pub struct KitButton {
     pub id: &'static str,
     /// Local Y-up rect.
     pub rect: Rect,
+    /// Empty for an icon-only button, or for a card whose owner paints its
+    /// own contents over the button.
     pub label: String,
     pub kind: ButtonKind,
     pub font_size: f64,
+    /// Drawn before the label, the two centred together.
+    pub icon: Option<Icon>,
+}
+
+impl KitButton {
+    pub fn new(
+        id: &'static str,
+        rect: Rect,
+        label: &str,
+        kind: ButtonKind,
+        font_size: f64,
+        icon: Option<Icon>,
+    ) -> Self {
+        Self {
+            id,
+            rect,
+            label: label.to_owned(),
+            kind,
+            font_size,
+            icon,
+        }
+    }
 }
 
 /// A group of immediate-mode buttons with shared hover/press tracking.
@@ -72,15 +87,15 @@ impl ButtonSet {
         self.buttons.push(b);
     }
 
+    /// The rect of the button with this id, if it is in the set.
+    pub fn rect_of(&self, id: &str) -> Option<Rect> {
+        self.buttons.iter().find(|b| b.id == id).map(|b| b.rect)
+    }
+
     fn id_at(&self, p: Point) -> Option<&'static str> {
         self.buttons
             .iter()
-            .find(|b| {
-                p.x >= b.rect.x
-                    && p.x <= b.rect.x + b.rect.width
-                    && p.y >= b.rect.y
-                    && p.y <= b.rect.y + b.rect.height
-            })
+            .find(|b| b.rect.contains(p))
             .map(|b| b.id)
     }
 
@@ -131,7 +146,7 @@ impl ButtonSet {
 
 /// A consumed-mouse / bubbled-keys event policy shared by every overlay:
 /// menus swallow pointer input so the playfield underneath doesn't react,
-/// while keyboard events bubble to the global Esc/P pause handler.
+/// while keyboard events bubble to the global key handler.
 pub fn swallow_mouse(event: &Event) -> EventResult {
     match event {
         Event::MouseMove { .. }
@@ -142,87 +157,48 @@ pub fn swallow_mouse(event: &Event) -> EventResult {
     }
 }
 
+/// A filled button's three fills (rest, hover, pressed) and its hard edge.
+struct Fills {
+    rest: Color,
+    hover: Color,
+    press: Color,
+    edge: Color,
+}
+
 fn paint_kit_button(ctx: &mut dyn DrawCtx, fonts: &Fonts, b: &KitButton, hover: bool, press: bool) {
     let mut r = b.rect;
-    match b.kind {
-        ButtonKind::Primary => {
+    let (ink, tracking) = match b.kind {
+        ButtonKind::Primary | ButtonKind::Gold => {
+            let f = if b.kind == ButtonKind::Gold {
+                Fills {
+                    rest: theme::GOLD_400,
+                    hover: theme::GOLD_300,
+                    press: theme::GOLD_500,
+                    edge: theme::GOLD_700,
+                }
+            } else {
+                Fills {
+                    rest: theme::LIME_500,
+                    hover: theme::LIME_400,
+                    press: theme::LIME_600,
+                    edge: theme::LIME_700,
+                }
+            };
             let mut drop = theme::SHADOW_DROP_LG;
-            let mut fill = theme::LIME_500;
+            let mut fill = f.rest;
             if press {
                 r.y -= theme::SHADOW_DROP_LG - 2.0;
                 drop = 2.0;
-                fill = theme::LIME_600;
+                fill = f.press;
             } else if hover {
                 r.y += 1.0;
                 drop += 1.0;
-                fill = theme::LIME_400;
+                fill = f.hover;
             }
-            raised_rect(
-                ctx,
-                r,
-                theme::RADIUS_BUTTON,
-                drop,
-                fill,
-                theme::LIME_700,
-                None,
-            );
-            ctx.set_font(fonts.extrabold.clone());
-            ctx.set_font_size(b.font_size);
-            ctx.set_fill_color(theme::INK_900);
-            fill_text_centered(
-                ctx,
-                &b.label,
-                r.x + r.width * 0.5,
-                r.y + (r.height - b.font_size * 0.72) * 0.5,
-                2.0,
-            );
+            raised_rect(ctx, r, theme::RADIUS_BUTTON, drop, fill, f.edge, None);
+            (theme::INK_900, 2.0)
         }
         ButtonKind::Secondary => {
-            let mut drop = theme::SHADOW_DROP_LG;
-            let mut fill = theme::INK_600;
-            if press {
-                r.y -= theme::SHADOW_DROP_LG - 2.0;
-                drop = 2.0;
-            } else if hover {
-                fill = Color::from_rgb8(48, 37, 80);
-            }
-            raised_rect(
-                ctx,
-                r,
-                theme::RADIUS_BUTTON,
-                drop,
-                fill,
-                theme::EDGE_950,
-                Some(theme::HAIRLINE),
-            );
-            ctx.set_font(fonts.extrabold.clone());
-            ctx.set_font_size(b.font_size);
-            ctx.set_fill_color(theme::TEXT_HI);
-            fill_text_centered(
-                ctx,
-                &b.label,
-                r.x + r.width * 0.5,
-                r.y + (r.height - b.font_size * 0.72) * 0.5,
-                1.5,
-            );
-        }
-        ButtonKind::Ghost => {
-            ctx.set_font(fonts.extrabold.clone());
-            ctx.set_font_size(b.font_size);
-            ctx.set_fill_color(if hover || press {
-                theme::TEXT_HI
-            } else {
-                theme::TEXT_MID
-            });
-            fill_text_centered(
-                ctx,
-                &b.label,
-                r.x + r.width * 0.5,
-                r.y + (r.height - b.font_size * 0.72) * 0.5,
-                1.5,
-            );
-        }
-        ButtonKind::Chip(icon) => {
             let mut drop = theme::SHADOW_DROP;
             let mut fill = theme::INK_600;
             if press {
@@ -234,87 +210,56 @@ fn paint_kit_button(ctx: &mut dyn DrawCtx, fonts: &Fonts, b: &KitButton, hover: 
             raised_rect(
                 ctx,
                 r,
-                theme::RADIUS_CHIP,
+                theme::RADIUS_BUTTON,
                 drop,
                 fill,
                 theme::EDGE_950,
                 Some(theme::HAIRLINE),
             );
-            let cy = r.y + r.height * 0.5;
-            let icon_cx = r.x + 24.0;
-            paint_chip_icon(ctx, icon, icon_cx, cy);
-            ctx.set_font(fonts.bold.clone());
-            ctx.set_font_size(b.font_size);
-            ctx.set_fill_color(theme::TEXT_HI);
-            let text_x = r.x + 42.0;
-            crate::ui::paint_util::fill_text_tracked(
-                ctx,
-                &b.label,
-                text_x,
-                cy - b.font_size * 0.36,
-                1.0,
-            );
+            (theme::TEXT_HI, 2.0)
         }
+    };
+
+    // Icon and label sit side by side, centred together.
+    let cy = r.y + r.height * 0.5;
+    ctx.set_font(fonts.extrabold.clone());
+    ctx.set_font_size(b.font_size);
+    let label_w = if b.label.is_empty() {
+        0.0
+    } else {
+        measure_tracked(ctx, &b.label, tracking)
+    };
+    let icon_size = if b.label.is_empty() {
+        (r.height * 0.46).min(30.0)
+    } else {
+        b.font_size * 1.05
+    };
+    let gap = if b.icon.is_some() && label_w > 0.0 {
+        10.0
+    } else {
+        0.0
+    };
+    let icon_w = if b.icon.is_some() { icon_size } else { 0.0 };
+    let mut x = r.x + (r.width - (icon_w + gap + label_w)) * 0.5;
+    if let Some(icon) = b.icon {
+        paint_icon(ctx, icon, x + icon_size * 0.5, cy, icon_size, ink);
+        x += icon_w + gap;
     }
-}
-
-/// Width a chip needs for its icon + tracked label at `font_size`.
-pub fn chip_width(ctx: &mut dyn DrawCtx, fonts: &Fonts, label: &str, font_size: f64) -> f64 {
-    ctx.set_font(fonts.bold.clone());
-    ctx.set_font_size(font_size);
-    42.0 + measure_tracked(ctx, label, 1.0) + 22.0
-}
-
-fn paint_chip_icon(ctx: &mut dyn DrawCtx, icon: ChipIcon, cx: f64, cy: f64) {
-    let lime = theme::LIME_500;
-    match icon {
-        ChipIcon::Question => {
-            ctx.set_stroke_color(lime);
-            ctx.set_line_width(2.0);
-            ctx.begin_path();
-            ctx.circle(cx, cy, 11.0);
-            ctx.stroke();
-            // Painted glyph rather than text so it stays centered in the ring.
-            ctx.set_fill_color(lime);
-            ctx.begin_path();
-            ctx.circle(cx, cy - 5.5, 1.6);
-            ctx.fill();
-            ctx.set_stroke_color(lime);
-            ctx.begin_path();
-            ctx.move_to(cx, cy - 2.0);
-            ctx.line_to(cx, cy + 1.0);
-            ctx.arc_to(cx, cy + 4.5, 4.0, -std::f64::consts::FRAC_PI_2, 0.6, false);
-            ctx.stroke();
-        }
-        ChipIcon::Save => {
-            ctx.set_stroke_color(lime);
-            ctx.set_line_width(2.0);
-            ctx.begin_path();
-            ctx.rounded_rect(cx - 9.0, cy - 9.0, 18.0, 18.0, 4.0);
-            ctx.stroke();
-            ctx.set_fill_color(lime);
-            ctx.begin_path();
-            ctx.rect(cx - 5.0, cy - 7.0, 10.0, 6.0);
-            ctx.fill();
-        }
-        ChipIcon::Expand => {
-            ctx.set_stroke_color(lime);
-            ctx.set_line_width(2.0);
-            ctx.begin_path();
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let corner_x = cx + sx * 9.0;
-                let corner_y = cy + sy * 9.0;
-                ctx.move_to(corner_x - sx * 6.0, corner_y);
-                ctx.line_to(corner_x, corner_y);
-                ctx.line_to(corner_x, corner_y - sy * 6.0);
-            }
-            ctx.stroke();
-        }
+    if label_w > 0.0 {
+        ctx.set_font(fonts.extrabold.clone());
+        ctx.set_font_size(b.font_size);
+        ctx.set_fill_color(ink);
+        fill_text_tracked(ctx, &b.label, x, cy - b.font_size * 0.36, tracking);
     }
 }
 
 /// Overlay panel: ink-700 rounded rect, hairline border, deep hard shadow.
 pub fn paint_panel(ctx: &mut dyn DrawCtx, r: Rect) {
+    paint_panel_bordered(ctx, r, theme::HAIRLINE);
+}
+
+/// [`paint_panel`] with its border in another color (the gold of a new best).
+pub fn paint_panel_bordered(ctx: &mut dyn DrawCtx, r: Rect, border: Color) {
     raised_rect(
         ctx,
         r,
@@ -322,103 +267,117 @@ pub fn paint_panel(ctx: &mut dyn DrawCtx, r: Rect) {
         8.0,
         theme::INK_700,
         theme::EDGE_950,
+        Some(border),
+    );
+}
+
+/// A sunken card inside a panel: the dish's ink with a hairline border.
+/// Holds a score breakdown or a save summary.
+pub fn paint_card(ctx: &mut dyn DrawCtx, r: Rect) {
+    raised_rect(
+        ctx,
+        r,
+        theme::RADIUS_BUTTON,
+        0.0,
+        theme::INK_800,
+        theme::EDGE_950,
         Some(theme::HAIRLINE),
     );
 }
 
-/// Full-canvas menu backdrop: ink-900 with the 40-unit violet grid.
-pub fn paint_menu_backdrop(ctx: &mut dyn DrawCtx, w: f64, h: f64) {
-    ctx.set_fill_color(theme::INK_900);
-    ctx.begin_path();
-    ctx.rect(0.0, 0.0, w, h);
-    ctx.fill();
-    ctx.set_stroke_color(theme::GRID_LINE);
-    ctx.set_line_width(1.0);
-    ctx.begin_path();
-    let mut x = 0.0;
-    while x <= w + 0.0001 {
-        ctx.move_to(x, 0.0);
-        ctx.line_to(x, h);
-        x += theme::GRID_CELL;
-    }
-    let mut y = 0.0;
-    while y <= h + 0.0001 {
-        ctx.move_to(0.0, y);
-        ctx.line_to(w, y);
-        y += theme::GRID_CELL;
-    }
-    ctx.stroke();
-}
-
-/// Scrim over the playfield panel only (rails stay visible + live). `alpha`
-/// is the design scrim strength (0.45 first-run / 0.78 standard / 0.82
-/// game over).
-pub fn paint_playfield_scrim(ctx: &mut dyn DrawCtx, bounds: Rect, alpha: f32) {
+/// A flat scrim over `r` — the dish, with the rails or bars left live, or
+/// the whole canvas behind a menu's panel. `alpha` is the design scrim
+/// strength (0.72 menus / 0.78 standard / 0.82 game over).
+pub fn paint_scrim(ctx: &mut dyn DrawCtx, r: Rect, alpha: f32) {
     ctx.set_fill_color(Color::from_rgb8(10, 7, 20).with_alpha(alpha));
     ctx.begin_path();
-    ctx.rect(
-        theme::PLAYFIELD_X,
-        0.0,
-        (bounds.width - 2.0 * theme::RAIL_W).max(0.0),
-        bounds.height,
+    ctx.rect(r.x, r.y, r.width, r.height);
+    ctx.fill();
+}
+
+/// A pill: fully rounded rect with a 1-unit border.
+pub fn paint_pill(ctx: &mut dyn DrawCtx, r: Rect, fill: Color, border: Color) {
+    let radius = r.height * 0.5;
+    ctx.set_fill_color(fill);
+    ctx.begin_path();
+    ctx.rounded_rect(r.x, r.y, r.width, r.height, radius);
+    ctx.fill();
+    ctx.set_stroke_color(border);
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    ctx.rounded_rect(
+        r.x + 0.5,
+        r.y + 0.5,
+        r.width - 1.0,
+        r.height - 1.0,
+        radius - 0.5,
     );
-    ctx.fill();
-}
-
-/// A miniature virus (coral gradient + 4 spike dots), used by the logo's
-/// bubble-O and the rotate prompt. `r` is the body radius.
-pub fn paint_mini_virus(ctx: &mut dyn DrawCtx, cx: f64, cy: f64, r: f64) {
-    ctx.set_fill_color(theme::CORAL_500);
-    for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
-        ctx.begin_path();
-        ctx.circle(cx + dx * r, cy + dy * r, r * 0.28);
-        ctx.fill();
-    }
-    ctx.set_fill_radial_gradient(agg_gui::draw_ctx::RadialGradientPaint::centered(
-        cx - r * 0.3,
-        cy + r * 0.35,
-        r * 1.3,
-        &[
-            (0.0, theme::CORAL_300),
-            (0.45, theme::CORAL_500),
-            (0.95, theme::CORAL_800),
-        ],
-    ));
-    ctx.begin_path();
-    ctx.circle(cx, cy, r);
-    ctx.fill();
-}
-
-/// The lime bubble ring used by the logo's O and the rotate prompt.
-pub fn paint_logo_bubble(ctx: &mut dyn DrawCtx, cx: f64, cy: f64, r: f64, stroke_w: f64) {
-    ctx.set_fill_radial_gradient(agg_gui::draw_ctx::RadialGradientPaint::centered(
-        cx - r * 0.3,
-        cy + r * 0.4,
-        r * 1.2,
-        &[
-            (0.0, theme::LIME_500.with_alpha(0.25)),
-            (0.72, theme::LIME_500.with_alpha(0.04)),
-            (1.0, theme::LIME_500.with_alpha(0.0)),
-        ],
-    ));
-    ctx.begin_path();
-    ctx.circle(cx, cy, r);
-    ctx.fill();
-    ctx.set_stroke_color(theme::LIME_500);
-    ctx.set_line_width(stroke_w);
-    ctx.begin_path();
-    ctx.circle(cx, cy, r);
     ctx.stroke();
-    // Specular gleam upper-left.
-    ctx.save();
-    ctx.translate(cx - r * 0.4, cy + r * 0.45);
-    ctx.rotate(0.5);
-    ctx.scale(1.0, 0.5);
-    ctx.set_fill_color(Color::from_rgb8(255, 255, 255).with_alpha(0.5));
-    ctx.begin_path();
-    ctx.circle(0.0, 0.0, r * 0.2);
-    ctx.fill();
-    ctx.restore();
+}
+
+/// How a [`paint_text_pill`] is drawn.
+#[derive(Clone, Copy)]
+pub struct PillStyle {
+    pub font_size: f64,
+    pub text: Color,
+    pub border: Color,
+}
+
+/// A small pill holding one short piece of text, centred on `(cx, cy)`:
+/// the seconds left on a cure, the antidote a bubble has cost.
+pub fn paint_text_pill(
+    ctx: &mut dyn DrawCtx,
+    fonts: &Fonts,
+    text: &str,
+    cx: f64,
+    cy: f64,
+    style: PillStyle,
+) {
+    let fs = style.font_size;
+    ctx.set_font(fonts.extrabold.clone());
+    ctx.set_font_size(fs);
+    let w = measure_tracked(ctx, text, 0.5) + fs * 1.5;
+    let h = fs * 1.55;
+    paint_pill(
+        ctx,
+        Rect::new(cx - w * 0.5, cy - h * 0.5, w, h),
+        theme::INK_600,
+        style.border,
+    );
+    ctx.set_font(fonts.extrabold.clone());
+    ctx.set_font_size(fs);
+    ctx.set_fill_color(style.text);
+    fill_text_centered(ctx, text, cx, cy - fs * 0.36, 0.5);
+}
+
+/// An overlay's title: heavy italic, centred on `cx`.
+pub fn paint_heading(
+    ctx: &mut dyn DrawCtx,
+    fonts: &Fonts,
+    text: &str,
+    cx: f64,
+    baseline: f64,
+    color: Color,
+) {
+    ctx.set_font(fonts.extrabold_italic.clone());
+    ctx.set_font_size(theme::FS_OVERLAY_TITLE);
+    ctx.set_fill_color(color);
+    fill_text_centered(ctx, text, cx, baseline, -0.5);
+}
+
+/// A small tracked uppercase line centred on `cx` — the line under a title.
+pub fn paint_caps(
+    ctx: &mut dyn DrawCtx,
+    fonts: &Fonts,
+    text: &str,
+    cx: f64,
+    baseline: f64,
+    color: Color,
+) {
+    ctx.set_font(fonts.bold.clone());
+    ctx.set_font_size(theme::FS_CAPTION);
+    ctx.set_fill_color(color);
+    fill_text_centered(ctx, text, cx, baseline, 2.5);
 }
 
 #[cfg(test)]
@@ -435,6 +394,7 @@ mod tests {
             label: "RESUME".into(),
             kind: ButtonKind::Primary,
             font_size: 24.0,
+            icon: None,
         });
     }
 

@@ -11,22 +11,24 @@
 
 use std::sync::Arc;
 
-use agg_gui::text::Font;
 use agg_gui::{App, Key};
 
 pub mod canvas_root;
-pub mod file_overlay;
+pub mod dish_art;
 pub mod game_model;
 pub mod game_widget;
 pub mod help_overlay;
+pub mod hud_parts;
+pub mod hud_upright;
 pub mod hud_widget;
+pub mod icons;
+pub mod layout;
 pub mod life_lost_overlay;
-pub mod menu_bar;
 pub mod menu_widget;
 pub mod overlay_stack;
 pub mod paint_util;
 pub mod petri_kit;
-pub mod rotate_overlay;
+pub mod saves_overlay;
 #[cfg(test)]
 mod score_report_tests;
 pub mod session_overlays;
@@ -35,18 +37,16 @@ use crate::game::state::Phase;
 use crate::platform::{in_memory_settings_store, no_score_reporter, ScoreReporter, SettingsStore};
 pub use canvas_root::fixed_canvas_ux_scale;
 use canvas_root::CanvasRoot;
-use file_overlay::FileOverlay;
 #[cfg(test)]
 use game_model::shared;
-use game_model::{shared_with_services, SharedModel};
+use game_model::{shared_with_services, MenuView, SharedModel};
 use game_widget::GameWidget;
 use help_overlay::HelpOverlay;
 use hud_widget::HudWidget;
 use life_lost_overlay::LifeLostOverlay;
-use menu_bar::MenuBar;
 use menu_widget::MainMenuOverlay;
 use overlay_stack::OverlayStack;
-use rotate_overlay::RotateOverlay;
+use saves_overlay::SavesOverlay;
 use session_overlays::{GameOverOverlay, LevelCompleteOverlay, PauseOverlay};
 
 /// Build the shared Antidote application with an in-memory settings store.
@@ -73,54 +73,66 @@ pub fn build_antidote_app_with_services(
 ) -> (App, SharedModel) {
     let model: SharedModel = shared_with_services(store, score_reporter);
     let fonts = crate::theme::Fonts::load();
-    // Interim single-face handle for widgets not yet migrated to per-face
-    // `theme::Fonts` fields; SemiBold reads well at label and body sizes.
-    let font: Arc<Font> = fonts.semibold.clone();
 
-    let game_canvas = GameWidget::new(model.clone());
+    let game_canvas = GameWidget::new(model.clone(), fonts.clone());
     let hud = HudWidget::new(model.clone(), fonts.clone());
     let main_menu = MainMenuOverlay::new(model.clone(), fonts.clone());
-    let menu_bar = MenuBar::new(model.clone(), font);
-    let file_overlay = FileOverlay::new(model.clone(), fonts.clone());
+    let saves = SavesOverlay::new(model.clone(), fonts.clone());
     let help_overlay = HelpOverlay::new(model.clone(), fonts.clone());
     let life_lost = LifeLostOverlay::new(model.clone(), fonts.clone());
     let level_complete = LevelCompleteOverlay::new(model.clone(), fonts.clone());
     let game_over = GameOverOverlay::new(model.clone(), fonts.clone());
-    let pause = PauseOverlay::new(model.clone(), fonts.clone());
-    let rotate = RotateOverlay::new(model.clone(), fonts);
+    let pause = PauseOverlay::new(model.clone(), fonts);
 
     // Z-order matters here: front-to-back in painting, back-to-front in hit
-    // testing. Game canvas is at the bottom; pause overlay (which the player
-    // can summon at any time) sits on top so its buttons win over any other
-    // overlay when phase happens to coincide. The menu bar sits ABOVE the
-    // main-menu overlay so its top-strip buttons receive clicks before the
-    // main-menu backdrop swallows them. The rotate-device prompt is topmost
-    // of all — when a mobile device is in portrait, nothing else matters.
+    // testing. The dish is at the bottom with the rails (or bars) over it.
+    // Saves and How to play cover the title screen they are reached from.
+    // The pause overlay, which the player can summon at any time, sits on
+    // top so its buttons win if a phase ever coincides with another's.
     let stack = OverlayStack::new()
         .add(Box::new(game_canvas))
         .add(Box::new(hud))
         .add(Box::new(life_lost))
         .add(Box::new(main_menu))
-        .add(Box::new(menu_bar))
-        .add(Box::new(file_overlay))
+        .add(Box::new(saves))
         .add(Box::new(help_overlay))
         .add(Box::new(level_complete))
         .add(Box::new(game_over))
-        .add(Box::new(pause))
-        .add(Box::new(rotate));
+        .add(Box::new(pause));
 
-    // The whole app is authored at the fixed 1280×720 canvas; CanvasRoot
-    // centers it and paints the letterbox bars. Shells keep the scale right
-    // by feeding `fixed_canvas_ux_scale` into `set_ux_scale` on resize.
+    // The whole app is authored on the design canvas, wide or upright;
+    // CanvasRoot places it and paints the letterbox bars. Shells keep the
+    // scale right by feeding `fixed_canvas_ux_scale` into `set_ux_scale` on
+    // resize.
     let root = CanvasRoot::new(Box::new(stack));
 
     let mut app = App::new(Box::new(root));
 
-    // Esc/P toggles pause when in Playing or Paused; ignored otherwise.
     let key_model = model.clone();
-    app.set_global_key_handler(move |key, _mods| toggle_pause_on_key(&key_model, &key));
+    app.set_global_key_handler(move |key, _mods| on_global_key(&key_model, &key));
 
     (app, model)
+}
+
+/// The keys that work anywhere: Esc backs out of Saves or How to play, and
+/// Esc or P pauses and resumes. Returns true when the key did something.
+pub(crate) fn on_global_key(model: &SharedModel, key: &Key) -> bool {
+    close_menu_panel_on_key(model, key) || toggle_pause_on_key(model, key)
+}
+
+/// Esc on the title screen's Saves or How to play panel goes back to the
+/// title. Returns true when a panel was closed.
+pub(crate) fn close_menu_panel_on_key(model: &SharedModel, key: &Key) -> bool {
+    if *key != Key::Escape {
+        return false;
+    }
+    let mut m = model.borrow_mut();
+    if m.world.phase == Phase::Start && m.menu_view != MenuView::Main {
+        m.menu_view = MenuView::Main;
+        true
+    } else {
+        false
+    }
 }
 
 /// Returns true when this key produced a phase change.
@@ -175,6 +187,24 @@ mod tests {
         // Other keys do nothing.
         assert!(!toggle_pause_on_key(&model, &Key::Enter));
         assert_eq!(model.borrow().world.phase, Phase::Paused);
+    }
+
+    /// Esc backs out of Saves and How to play; on the title itself, and in
+    /// play, it is left for the pause toggle.
+    #[test]
+    fn esc_closes_saves_and_help() {
+        let model = shared();
+        for view in [MenuView::Saves, MenuView::Help] {
+            model.borrow_mut().menu_view = view;
+            assert!(!on_global_key(&model, &Key::Char('p')));
+            assert_eq!(model.borrow().menu_view, view);
+            assert!(on_global_key(&model, &Key::Escape));
+            assert_eq!(model.borrow().menu_view, MenuView::Main);
+        }
+        assert!(
+            !on_global_key(&model, &Key::Escape),
+            "nothing left to close"
+        );
     }
 
     #[test]

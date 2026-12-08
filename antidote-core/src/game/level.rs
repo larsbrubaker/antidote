@@ -1,6 +1,6 @@
 use rand::Rng;
 
-use crate::consts::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH, VIRUS_BASE_SPEED, VIRUS_RADIUS};
+use crate::consts::{VIRUS_BASE_SPEED, VIRUS_RADIUS};
 use crate::game::physics::PhysicsWorld;
 use crate::game::state::{total_antidote_time_for, Phase, Virus, World};
 
@@ -42,11 +42,16 @@ pub fn init_level(world: &mut World, physics: &mut PhysicsWorld) {
         }
     }
 
+    // The bodies are gone, so this is the one moment the field may change
+    // shape (the window turned between levels).
+    physics.adopt_next_field();
+
     world.viruses.clear();
     world.solid_bubbles.clear();
     world.dead_viruses.clear();
     world.dying_viruses.clear();
     world.pop_animations.clear();
+    world.score_pops.clear();
     world.growing = None;
     world.pointer_down = false;
     world.phase_elapsed = 0.0;
@@ -67,11 +72,12 @@ pub fn init_level(world: &mut World, physics: &mut PhysicsWorld) {
 pub fn spawn_viruses(world: &mut World, physics: &mut PhysicsWorld, count: u32) {
     let speed = virus_speed_for_level(world.level);
     let mut rng = rand::thread_rng();
+    let (field_w, field_h) = physics.field();
 
     for _ in 0..count {
         let angle: f32 = rng.gen_range(0.0..std::f32::consts::TAU);
-        let start_x = VIRTUAL_WIDTH * 0.2 + rng.gen_range(0.0..1.0_f32) * VIRTUAL_WIDTH * 0.6;
-        let start_y = VIRTUAL_HEIGHT * 0.2 + rng.gen_range(0.0..1.0_f32) * VIRTUAL_HEIGHT * 0.6;
+        let start_x = field_w * 0.2 + rng.gen_range(0.0..1.0_f32) * field_w * 0.6;
+        let start_y = field_h * 0.2 + rng.gen_range(0.0..1.0_f32) * field_h * 0.6;
         let phase = rng.gen_range(0.0..std::f32::consts::TAU);
         let mut virus = Virus {
             x: start_x,
@@ -93,6 +99,7 @@ pub fn spawn_viruses(world: &mut World, physics: &mut PhysicsWorld, count: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
 
     #[test]
     fn level_1_has_one_virus() {
@@ -173,5 +180,27 @@ mod tests {
         let virus_count = virus_count_for_level(world.level) as i32;
         // Walls (4) + viruses; nothing else lingers.
         assert_eq!(physics.body_count(), 4 + virus_count);
+    }
+
+    /// A level that starts after the window turned is played on the new
+    /// field: the walls move and the viruses spawn inside them.
+    #[test]
+    fn init_level_adopts_the_next_field() {
+        let mut world = World::new();
+        let mut physics = PhysicsWorld::new(VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        world.level = 6;
+        init_level(&mut world, &mut physics);
+        assert_eq!(physics.field(), (VIRTUAL_WIDTH, VIRTUAL_HEIGHT));
+
+        physics.next_field = (696.0, 1100.0);
+        // Still the old field until a level starts.
+        assert_eq!(physics.field(), (VIRTUAL_WIDTH, VIRTUAL_HEIGHT));
+        init_level(&mut world, &mut physics);
+        assert_eq!(physics.field(), (696.0, 1100.0));
+        assert_eq!(physics.body_count(), 4 + virus_count_for_level(6) as i32);
+        for v in &world.viruses {
+            assert!(v.x >= 696.0 * 0.2 && v.x <= 696.0 * 0.8);
+            assert!(v.y >= 1100.0 * 0.2 && v.y <= 1100.0 * 0.8);
+        }
     }
 }

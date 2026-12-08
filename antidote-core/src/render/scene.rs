@@ -1,46 +1,55 @@
 //! Scene painter — the Petri Pop reskin of the JS Canvas rendering at
 //! `gfg/public/games/antidote/antidote-rendering.js`. Geometry, animation
 //! phases, and draw order still mirror the JS reference; colors and the dish
-//! chrome follow `docs/New Design/Antidote Frame.dc.html`.
+//! chrome follow the design mockups.
 //!
 //! Coordinate convention for the entity helpers: JS-style Y-down. The
-//! widget's `paint` method applies a single transform that maps the
-//! (0..VIRTUAL_WIDTH, 0..VIRTUAL_HEIGHT) JS-down logical box into the
-//! widget's letterboxed Y-up pixel area. The dish-panel helpers
-//! ([`paint_dish_panel`], [`paint_arena_stroke`]) are the exception — they
-//! paint in widget Y-up coordinates *before* that transform, because the
-//! dish and grid extend beyond the live arena.
+//! caller applies a single transform that maps the level's field into its
+//! letterboxed Y-up pixel area (`GameWidget::paint`), or a small flipped
+//! frame for the menus' illustrations ([`crate::ui::dish_art`]). The
+//! dish-panel helpers ([`paint_dish_panel`], [`paint_arena_stroke`]) are the
+//! exception — they paint in widget Y-up coordinates *before* that
+//! transform, because the dish and grid extend beyond the live arena.
 
 use agg_gui::draw_ctx::RadialGradientPaint;
-use agg_gui::{Color, DrawCtx, Rect};
+use agg_gui::{Color, DrawCtx, LineCap, Rect};
 
-use crate::consts::VIRTUAL_HEIGHT;
-use crate::game::state::{
-    Bubble, DeadVirus, DyingVirus, GrowingBubble, PopAnimation, Virus, World,
-};
+use crate::consts::VIRUS_RADIUS;
+use crate::game::state::{Bubble, DeadVirus, DyingVirus, GrowingBubble, PopAnimation, Virus};
 use crate::theme;
 
-#[inline]
-pub fn flip_y(y: f32) -> f32 {
-    VIRTUAL_HEIGHT - y
-}
-
-/// Top-level scene paint. Mirrors `render(ctx, state)` in the JS reference:
-/// background → grid → border → solid bubbles → dead viruses → dying viruses →
-/// growing bubble → viruses → pop animations.
-pub fn paint_scene(world: &World, _time_seconds: f32) {
-    // Routed via `GameWidget::paint` (which has the DrawCtx). This top-level
-    // function is a placeholder so the module compiles standalone in tests.
-    let _ = world;
-}
-
-/// The dish: panel background + 40-unit grid, in widget Y-up coordinates.
-/// Grid lines align to the panel origin so they meet the rails cleanly.
+/// The dish: panel background, a soft glow so it reads as lit from above,
+/// and the 40-unit grid, in widget Y-up coordinates. Grid lines align to the
+/// panel origin so they meet the rails cleanly. Nothing is drawn outside `r`.
 pub fn paint_dish_panel(ctx: &mut dyn DrawCtx, r: Rect) {
     ctx.set_fill_color(theme::INK_800);
     ctx.begin_path();
     ctx.rect(r.x, r.y, r.width, r.height);
     ctx.fill();
+
+    // Glow: an ellipse the shape of the panel, centred a little above the
+    // middle, fading to nothing before the edges.
+    let rx = r.width * 0.48;
+    let ry = r.height * 0.53;
+    if rx > 1.0 && ry > 1.0 {
+        ctx.save();
+        ctx.clip_rect(r.x, r.y, r.width, r.height);
+        ctx.translate(r.x + r.width * 0.5, r.y + r.height * 0.55);
+        ctx.scale(1.0, ry / rx);
+        ctx.set_fill_radial_gradient(RadialGradientPaint::centered(
+            0.0,
+            0.0,
+            rx,
+            &[
+                (0.0, theme::DISH_GLOW),
+                (1.0, theme::DISH_GLOW.with_alpha(0.0)),
+            ],
+        ));
+        ctx.begin_path();
+        ctx.circle(0.0, 0.0, rx);
+        ctx.fill();
+        ctx.restore();
+    }
 
     ctx.set_stroke_color(theme::GRID_LINE);
     ctx.set_line_width(1.0);
@@ -66,74 +75,209 @@ pub fn paint_arena_stroke(ctx: &mut dyn DrawCtx, r: Rect) {
     ctx.set_stroke_color(theme::ARENA_STROKE);
     ctx.set_line_width(2.0);
     ctx.begin_path();
-    ctx.rounded_rect(r.x, r.y, r.width, r.height, theme::ARENA_RADIUS);
+    ctx.rounded_rect(
+        r.x,
+        r.y,
+        r.width,
+        r.height,
+        theme::ARENA_RADIUS.min(r.width * 0.5).min(r.height * 0.5),
+    );
     ctx.stroke();
 }
 
-// ---- per-entity helpers ----
+// ---- bubbles ----
 
-pub fn paint_bubble(ctx: &mut dyn DrawCtx, b: &Bubble, is_growing: bool) {
-    paint_bubble_at(ctx, b.x as f64, b.y as f64, b.radius as f64, is_growing);
+/// How one bubble is lit: the fill's alpha at its bright spot and at its far
+/// edge, and its rim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BubbleLook {
+    pub core: f32,
+    pub edge: f32,
+    pub rim: Color,
+    pub rim_w: f64,
 }
 
-pub fn paint_growing_bubble(ctx: &mut dyn DrawCtx, g: &GrowingBubble) {
-    paint_bubble_at(ctx, g.x as f64, g.y as f64, g.radius as f64, true);
-}
-
-/// The Petri Pop bubble: lime radial fill (bright core fading to near-clear
-/// at 72%), 2px pale-lime stroke, and a rotated specular ellipse upper-left.
-/// The growing bubble is brighter than a settled one so "this one is yours,
-/// keep holding" reads at a glance.
-fn paint_bubble_at(ctx: &mut dyn DrawCtx, x: f64, y: f64, radius: f64, is_growing: bool) {
-    let lime = theme::LIME_500;
-    let (a_core, a_edge, stroke_color, stroke_w) = if is_growing {
-        (0.28_f32, 0.06_f32, lime.with_alpha(0.95), 2.0_f64)
-    } else {
-        (0.20, 0.03, theme::LIME_STROKE, 2.0)
+impl BubbleLook {
+    /// A bubble that has set.
+    pub const SET: Self = Self {
+        core: 0.28,
+        edge: 0.06,
+        rim: Color::from_rgba8(210, 255, 140, 242),
+        rim_w: 3.0,
     };
+    /// The bubble under the player's finger: brighter and thicker-rimmed, so
+    /// "this one is yours, keep holding" reads at a glance.
+    pub const GROWING: Self = Self {
+        core: 0.34,
+        edge: 0.085,
+        rim: theme::LIME_RIM_LIVE,
+        rim_w: 4.0,
+    };
+    /// A quiet bubble for the menus' backdrops.
+    pub const FAINT: Self = Self {
+        core: 0.22,
+        edge: 0.04,
+        rim: Color::from_rgba8(210, 255, 140, 242),
+        rim_w: 3.0,
+    };
+    /// A growing bubble a virus has just touched (the how-to-play picture).
+    pub const BURST: Self = Self {
+        core: 0.20,
+        edge: 0.035,
+        rim: theme::CORAL_500,
+        rim_w: 4.0,
+    };
+}
 
-    // Body — radial gradient fill, slightly off-center toward the light.
+pub fn paint_bubble(ctx: &mut dyn DrawCtx, b: &Bubble) {
+    paint_bubble_at(
+        ctx,
+        b.x as f64,
+        b.y as f64,
+        b.radius as f64,
+        BubbleLook::SET,
+    );
+}
+
+/// The bubble being grown, with a dashed ring a little outside it that turns
+/// slowly and a small ring where the pointer holds it.
+pub fn paint_growing_bubble(ctx: &mut dyn DrawCtx, g: &GrowingBubble, time_seconds: f32) {
+    let (x, y, r) = (g.x as f64, g.y as f64, g.radius as f64);
+    paint_bubble_at(ctx, x, y, r, BubbleLook::GROWING);
+    paint_growing_marks(ctx, x, y, r, time_seconds as f64);
+}
+
+/// The dashed ring and pointer ring of a growing bubble.
+pub fn paint_growing_marks(ctx: &mut dyn DrawCtx, x: f64, y: f64, radius: f64, time: f64) {
+    ctx.save();
+    ctx.set_stroke_color(theme::LIME_500.with_alpha(0.55));
+    ctx.set_line_width(2.0);
+    ctx.set_line_dash(&[7.0, 6.0], time * 14.0);
+    ctx.begin_path();
+    ctx.circle(x, y, radius + 11.0);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.set_stroke_color(theme::TEXT_HI);
+    ctx.set_line_width(2.0);
+    ctx.begin_path();
+    ctx.circle(x, y, 7.0);
+    ctx.stroke();
+}
+
+/// The Petri Pop bubble: a lime fill lit from the upper left, a pale-lime
+/// rim, and a rotated specular ellipse.
+pub fn paint_bubble_at(ctx: &mut dyn DrawCtx, x: f64, y: f64, radius: f64, look: BubbleLook) {
+    let lime = theme::LIME_500;
+
+    // Body — radial gradient from the lit spot to the far edge.
     ctx.set_fill_radial_gradient(RadialGradientPaint::centered(
-        x - radius * 0.15,
-        y - radius * 0.2,
-        radius * 1.15,
+        x - radius * 0.3,
+        y - radius * 0.4,
+        radius * 1.4,
         &[
-            (0.0, lime.with_alpha(a_core)),
-            (0.72, lime.with_alpha(a_edge)),
-            (1.0, lime.with_alpha(0.0)),
+            (0.0, lime.with_alpha(look.core)),
+            (1.0, lime.with_alpha(look.edge)),
         ],
     ));
     ctx.begin_path();
     ctx.circle(x, y, radius);
     ctx.fill();
 
-    // Outline.
-    ctx.set_stroke_color(stroke_color);
-    ctx.set_line_width(stroke_w);
+    // Rim, drawn just inside the bubble's edge so two touching bubbles'
+    // rims meet instead of overlapping.
+    let rim_w = look.rim_w.min(radius.max(1.0));
+    ctx.set_stroke_color(look.rim);
+    ctx.set_line_width(rim_w);
     ctx.begin_path();
-    ctx.circle(x, y, radius);
+    ctx.circle(x, y, (radius - rim_w * 0.5).max(0.5));
     ctx.stroke();
 
     // Specular highlight: rotated ellipse upper-left (JS Y-down: -y is up).
     ctx.save();
-    ctx.translate(x - radius * 0.42, y - radius * 0.55);
+    ctx.translate(x - radius * 0.42, y - radius * 0.58);
     ctx.rotate(-0.56); // ≈ -32°
     ctx.scale(1.0, 0.45);
-    ctx.set_fill_color(Color::from_rgb8(255, 255, 255).with_alpha(0.4));
+    ctx.set_fill_color(Color::from_rgb8(255, 255, 255).with_alpha(0.5));
     ctx.begin_path();
-    ctx.circle(0.0, 0.0, radius * 0.18);
+    ctx.circle(0.0, 0.0, radius * 0.2);
     ctx.fill();
     ctx.restore();
 }
 
+/// The cure ring: a faint lime track round a trapped virus and a bright arc
+/// that fills clockwise from the top as its three seconds run down.
+/// `progress` is 0..1.
+pub fn paint_cure_ring(ctx: &mut dyn DrawCtx, x: f64, y: f64, radius: f64, progress: f64) {
+    let p = progress.clamp(0.0, 1.0);
+    ctx.set_stroke_color(theme::LIME_500.with_alpha(0.18));
+    ctx.set_line_width(4.0);
+    ctx.begin_path();
+    ctx.circle(x, y, radius);
+    ctx.stroke();
+    if p <= 0.0 {
+        return;
+    }
+    ctx.save();
+    ctx.set_stroke_color(theme::LIME_500);
+    ctx.set_line_width(4.0);
+    ctx.set_line_cap(LineCap::Round);
+    ctx.begin_path();
+    let steps = ((p * 48.0).ceil() as usize).max(1);
+    for i in 0..=steps {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * p * i as f64 / steps as f64;
+        let (px, py) = (x + radius * a.cos(), y + radius * a.sin());
+        if i == 0 {
+            ctx.move_to(px, py);
+        } else {
+            ctx.line_to(px, py);
+        }
+    }
+    ctx.stroke();
+    ctx.restore();
+}
+
+/// How far out from a virus's centre its cure ring sits: clear of the spikes.
+pub const CURE_RING_RADIUS: f64 = VIRUS_RADIUS as f64 + 16.0;
+
+// ---- viruses ----
+
 /// The virus: same geometry and animation as the JS reference (wobble, 8
-/// orbiting spikes, eyes — the character survives the redesign), recolored
-/// to the coral gradient from the mockups.
+/// orbiting spikes, eyes — the character survives the redesign), in the
+/// coral gradient from the mockups, with a soft glow so it stands off the
+/// dish.
 pub fn paint_virus(ctx: &mut dyn DrawCtx, v: &Virus, time_seconds: f32) {
-    let x = v.x as f64;
-    let y = v.y as f64;
-    let radius = crate::consts::VIRUS_RADIUS as f64;
-    let wobble = ((time_seconds * 5.0 + v.phase).sin() * 2.0) as f64;
+    paint_virus_at(ctx, v.x as f64, v.y as f64, v.phase, time_seconds, true);
+}
+
+/// A live virus at `(x, y)`, at the game's own size ([`VIRUS_RADIUS`]) —
+/// scale the context to draw it bigger.
+pub fn paint_virus_at(
+    ctx: &mut dyn DrawCtx,
+    x: f64,
+    y: f64,
+    phase: f32,
+    time_seconds: f32,
+    glow: bool,
+) {
+    let radius = VIRUS_RADIUS as f64;
+    let wobble = ((time_seconds * 5.0 + phase).sin() * 2.0) as f64;
+
+    if glow {
+        let glow_r = radius * 1.85;
+        ctx.set_fill_radial_gradient(RadialGradientPaint::centered(
+            x,
+            y,
+            glow_r,
+            &[
+                (0.0, theme::CORAL_500.with_alpha(0.24)),
+                (1.0, theme::CORAL_500.with_alpha(0.0)),
+            ],
+        ));
+        ctx.begin_path();
+        ctx.circle(x, y, glow_r);
+        ctx.fill();
+    }
 
     // Spikes first so the body overlaps their inner half (mockup look).
     ctx.set_fill_color(theme::CORAL_500);

@@ -224,7 +224,7 @@ pub fn apply_settings_json(json: String) -> bool {
     m.apply_settings_json(&json)
 }
 
-/// Called by the JS shell each frame. If the menu bar's Fullscreen button
+/// Called by the JS shell each frame. If a Fullscreen button
 /// set `model.pending_fullscreen_toggle`, returns `true` exactly once so
 /// the JS side can call `requestFullscreen` / `exitFullscreen` on the very
 /// next frame — still inside the user-gesture window from the click.
@@ -243,8 +243,7 @@ pub fn drain_pending_fullscreen_toggle() -> bool {
 
 /// Called by the JS shell each frame. If starting/resuming a game on mobile
 /// set `model.pending_enter_fullscreen`, returns `true` exactly once so the
-/// JS side can call `requestFullscreen` and then
-/// `screen.orientation.lock('landscape')` — still inside the user-gesture
+/// JS side can call `requestFullscreen` — still inside the user-gesture
 /// window from the tap. Enter-only, unlike the Fullscreen button's toggle.
 #[wasm_bindgen]
 pub fn drain_pending_enter_fullscreen() -> bool {
@@ -346,7 +345,7 @@ pub fn render(width: u32, height: u32, _frame_ms: f64) {
         APP.with(|app_cell| {
             let mut app = app_cell.borrow_mut();
             if let Some(app) = app.as_mut() {
-                // Fixed 1280×720 design canvas: fit it to the backing-store
+                // The design canvas, wide or upright: fit it to the backing-store
                 // size every frame (CanvasRoot centers the slack).
                 agg_gui::ux_scale::set_ux_scale(antidote_core::ui::fixed_canvas_ux_scale(
                     width as f64,
@@ -380,8 +379,8 @@ pub fn set_device_pixel_ratio(dpr: f64) {
 
 /// Called by the JS shell at startup (and if the primary pointer type ever
 /// changes) with the result of `matchMedia("(pointer: coarse)")`. A coarse
-/// pointer means a phone/tablet — the core UI shows the rotate-to-landscape
-/// overlay in portrait and enters fullscreen when a game starts.
+/// pointer means a phone/tablet — the core UI enters fullscreen there when a
+/// game starts.
 #[wasm_bindgen]
 pub fn set_environment(is_mobile: bool) {
     ensure_app();

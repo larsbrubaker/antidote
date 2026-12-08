@@ -1,16 +1,16 @@
-//! `CanvasRoot` — hosts the fixed 1280×720 design canvas.
+//! `CanvasRoot` — hosts the design canvas, wide or upright.
 //!
-//! The Petri Pop design is authored at one virtual resolution
-//! ([`theme::APP_W`] × [`theme::APP_H`]) and scaled uniformly to the window.
-//! Two pieces cooperate:
+//! Antidote is authored on one of two canvases (see [`crate::ui::layout`]):
+//! 1280×720 with rails, or 720 wide and tall with bars. Either is scaled
+//! uniformly to the window. Two pieces cooperate:
 //!
 //! - Platform shells call [`fixed_canvas_ux_scale`] on every resize and pass
 //!   the result to `agg_gui::ux_scale::set_ux_scale`. That makes the
-//!   framework's logical viewport exactly fit the canvas along one axis, so
-//!   every widget lays out, paints, and hit-tests in design units with no
-//!   per-widget scaling code.
-//! - `CanvasRoot` centers its single child (the app's `OverlayStack`) at the
-//!   fixed canvas size and paints the residual letterbox bars in the canvas
+//!   framework's logical viewport exactly fit the better-suited canvas along
+//!   one axis, so every widget lays out, paints, and hit-tests in design
+//!   units with no per-widget scaling code.
+//! - `CanvasRoot` gives its single child (the app's `OverlayStack`) the
+//!   canvas's rect and paints the residual letterbox bars in the canvas
 //!   background color, so off-canvas slivers never show stale pixels.
 //!
 //! Hit-testing outside the canvas falls to `CanvasRoot` itself, which
@@ -19,13 +19,14 @@
 use agg_gui::geometry::Size;
 use agg_gui::{Color, DrawCtx, Event, EventResult, Rect, Widget};
 
-use crate::theme::{APP_H, APP_W, INK_900};
+use crate::theme::INK_900;
+use crate::ui::layout::{canvas_fit, canvas_rect};
 
-/// UX-scale value that makes the logical viewport letterbox-fit the fixed
-/// canvas. `phys_w`/`phys_h` are physical pixels (what the shell's window /
+/// UX-scale value that makes the logical viewport letterbox-fit whichever
+/// canvas suits the window's shape. `phys_w`/`phys_h` are physical pixels (what the shell's window /
 /// canvas reports). Returns a value for `agg_gui::ux_scale::set_ux_scale`.
 pub fn fixed_canvas_ux_scale(phys_w: f64, phys_h: f64) -> f64 {
-    let fit = (phys_w / APP_W).min(phys_h / APP_H);
+    let (_, fit) = canvas_fit(phys_w, phys_h);
     // Guard startup races where the viewport briefly reports zero.
     let fit = if fit.is_finite() && fit > 0.0 {
         fit
@@ -41,7 +42,7 @@ pub struct CanvasRoot {
 }
 
 impl CanvasRoot {
-    /// `canvas` is the 1280×720 widget tree (the app's overlay stack).
+    /// `canvas` is the canvas-sized widget tree (the app's overlay stack).
     pub fn new(canvas: Box<dyn Widget>) -> Self {
         Self {
             bounds: Rect::default(),
@@ -76,11 +77,10 @@ impl Widget for CanvasRoot {
         // size along one axis and exceeds it along the other; the canvas is
         // centered in the slack. Any drift (first frame, tests laying out at
         // arbitrary sizes) still yields a centered canvas.
-        let x = (available.width - APP_W) * 0.5;
-        let y = (available.height - APP_H) * 0.5;
+        let rect = canvas_rect(available.width, available.height);
         if let Some(canvas) = self.children.first_mut() {
-            canvas.set_bounds(Rect::new(x, y, APP_W, APP_H));
-            canvas.layout(Size::new(APP_W, APP_H));
+            canvas.set_bounds(rect);
+            canvas.layout(Size::new(rect.width, rect.height));
         }
         available
     }

@@ -170,6 +170,11 @@ pub struct PhysicsWorld {
     pub world: B2World,
     pub game_width: f32,
     pub game_height: f32,
+    /// The field size the next level should be played at. A level in play
+    /// keeps its walls where they are; [`PhysicsWorld::adopt_next_field`]
+    /// moves them when a level starts. The UI sets this from the canvas
+    /// shape (a wide window and a phone held tall want different dishes).
+    pub next_field: (f32, f32),
     wall_bodies: Vec<BodyId>,
 }
 
@@ -187,11 +192,30 @@ impl PhysicsWorld {
             world,
             game_width,
             game_height,
+            next_field: (game_width, game_height),
             wall_bodies: Vec::new(),
         };
 
         physics.create_walls();
         physics
+    }
+
+    /// The field's size in game units.
+    pub fn field(&self) -> (f32, f32) {
+        (self.game_width, self.game_height)
+    }
+
+    /// Rebuild the world at [`PhysicsWorld::next_field`] if that differs from
+    /// the field in use. Every body goes with the old world, so call it only
+    /// where a level starts, after the level's bodies have been let go.
+    /// Returns true when the field changed.
+    pub fn adopt_next_field(&mut self) -> bool {
+        let (w, h) = self.next_field;
+        if (w - self.game_width).abs() < 0.5 && (h - self.game_height).abs() < 0.5 {
+            return false;
+        }
+        *self = Self::new(w, h);
+        true
     }
 
     /// Static walls around the play area. Inner edges sit at game boundary.

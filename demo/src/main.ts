@@ -18,8 +18,9 @@ async function main() {
 
   // Tell the core UI whether this is a mobile/touch device. A coarse primary
   // pointer means phone/tablet — touch-capable laptops report a fine pointer
-  // and stay in desktop mode. Drives the rotate-to-landscape overlay and
-  // enter-fullscreen-on-Play inside antidote-core.
+  // and stay in desktop mode. Drives enter-fullscreen-on-Play inside
+  // antidote-core. The game plays both ways up — wide or upright — so the
+  // screen is never locked to one orientation.
   const coarseQuery = window.matchMedia("(pointer: coarse)");
   const applyEnvironment = () => wasm.set_environment?.(coarseQuery.matches);
   applyEnvironment();
@@ -63,17 +64,6 @@ async function main() {
     };
   };
 
-  // Best-effort landscape lock. Only works inside fullscreen on Android
-  // Chrome; iOS Safari has no `orientation.lock` at all — there the core
-  // UI's rotate-device overlay is the fallback. Rejections are expected
-  // (desktop, device rotation-lock on, iOS) and swallowed.
-  const lockLandscape = () => {
-    const orientation = screen.orientation as ScreenOrientation & {
-      lock?: (o: string) => Promise<void>;
-    };
-    orientation?.lock?.("landscape").catch(() => {});
-  };
-
   const isFullscreen = () => {
     const doc = document as Document & {
       webkitFullscreenElement?: Element | null;
@@ -93,7 +83,7 @@ async function main() {
   };
 
   // Fullscreen is no longer auto-triggered on the first tap — the unsolicited
-  // chrome-collapse was jarring. Instead, the menu bar's Fullscreen button
+  // chrome-collapse was jarring. Instead, the game's Fullscreen button
   // sets `model.pending_fullscreen_toggle`; we drain that flag and toggle
   // here. Browser fullscreen state is the source of truth on the JS side, so
   // the same button enters or exits depending on `document.fullscreenElement`.
@@ -102,11 +92,6 @@ async function main() {
       webkitExitFullscreen?: () => Promise<void>;
     };
     if (isFullscreen()) {
-      try {
-        (screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.();
-      } catch {
-        // Some browsers throw if nothing was locked — irrelevant.
-      }
       const exit = doc.exitFullscreen ?? doc.webkitExitFullscreen;
       if (exit) {
         Promise.resolve(exit.call(doc)).catch((err) => {
@@ -115,13 +100,9 @@ async function main() {
       }
       return;
     }
-    requestFullscreen()
-      .then(() => {
-        if (coarseQuery.matches) lockLandscape();
-      })
-      .catch((err) => {
-        console.warn("antidote: requestFullscreen rejected:", err);
-      });
+    requestFullscreen().catch((err) => {
+      console.warn("antidote: requestFullscreen rejected:", err);
+    });
   };
 
   canvas.addEventListener("pointerdown", (event) => {
@@ -212,7 +193,7 @@ async function main() {
     URL.revokeObjectURL(url);
   };
 
-  // Menu bar's Fullscreen button sets `model.pending_fullscreen_toggle`;
+  // The Fullscreen button sets `model.pending_fullscreen_toggle`;
   // drain it each frame and toggle. The wasm flag was set inside the user
   // gesture, and we drain on the very next rAF — still inside the gesture
   // window the Fullscreen API requires.
@@ -222,19 +203,12 @@ async function main() {
   };
 
   // Starting/resuming a game on mobile sets `model.pending_enter_fullscreen`.
-  // Enter-only: never exits. Chrome requires fullscreen before
-  // `orientation.lock` resolves, so chain the lock after the request; if the
-  // request is rejected (already-fullscreen PWA, iOS), still try the lock —
-  // it's harmless when unsupported.
+  // Enter-only: never exits. A rejection (already-fullscreen PWA, iOS) is
+  // expected and swallowed.
   const drainEnterFullscreen = () => {
     if (!wasm.drain_pending_enter_fullscreen?.()) return;
-    if (isFullscreen()) {
-      lockLandscape();
-      return;
-    }
-    requestFullscreen()
-      .then(lockLandscape)
-      .catch(() => lockLandscape());
+    if (isFullscreen()) return;
+    requestFullscreen().catch(() => {});
   };
 
   // File → Import… sets `model.pending_import`. When drained, open a hidden
