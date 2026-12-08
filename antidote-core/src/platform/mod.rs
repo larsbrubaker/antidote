@@ -101,6 +101,35 @@ impl SettingsStore for InMemorySettingsStore {
     }
 }
 
+/// Told when a game ends, with that game's final score. This is how a host
+/// page that keeps a score board hears about a finished game: the wasm shell
+/// turns the call into a `gfg:score` DOM event on `window`, which a hosting
+/// site may listen for. Nothing here names a site, opens a connection or
+/// knows an account; where nobody listens the call does nothing, which is
+/// what [`NoScoreReporter`] (the default, and what native uses) is.
+///
+/// Called once per finished game, the moment the game is over
+/// (`Phase::GameOver`), never for a game still in progress. The score is the
+/// run's `total_score`, the same number the local best-score record keeps,
+/// and is reported even when it is 0.
+pub trait ScoreReporter: Send + Sync {
+    fn game_ended(&self, score: u64);
+}
+
+/// The do-nothing [`ScoreReporter`]: native, tests, and any shell that has
+/// nobody to tell.
+#[derive(Default)]
+pub struct NoScoreReporter;
+
+impl ScoreReporter for NoScoreReporter {
+    fn game_ended(&self, _score: u64) {}
+}
+
+/// Convenience: an `Arc<dyn ScoreReporter>` that reports to nobody.
+pub fn no_score_reporter() -> Arc<dyn ScoreReporter> {
+    Arc::new(NoScoreReporter)
+}
+
 /// Convenience: an `Arc<dyn SettingsStore>` backed by an in-memory store.
 pub fn in_memory_settings_store() -> Arc<dyn SettingsStore> {
     Arc::new(InMemorySettingsStore::default())

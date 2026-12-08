@@ -1,7 +1,10 @@
-//! Wasm `SettingsStore` impl — `localStorage["antidote_settings"]`.
+//! Wasm platform services: the `SettingsStore` impl
+//! (`localStorage["antidote_settings"]`) and the `ScoreReporter` impl (a
+//! `gfg:score` DOM event on `window`).
 
-use antidote_core::platform::{Settings, SettingsStore};
+use antidote_core::platform::{ScoreReporter, Settings, SettingsStore};
 use std::sync::Arc;
+use wasm_bindgen::JsValue;
 
 const KEY: &str = "antidote_settings";
 
@@ -45,6 +48,55 @@ impl SettingsStore for LocalStorageSettingsStore {
             if let Ok(s) = serde_json::to_string(settings) {
                 let _ = ls.set_item(KEY, &s);
             }
+        }
+    }
+}
+
+/// DOM event a hosting page may listen for on `window` to hear a finished
+/// game's score.
+const SCORE_EVENT: &str = "gfg:score";
+/// The board the score belongs to; this game has one.
+const SCORE_BOARD: &str = "score";
+
+/// Announces a finished game to whatever page hosts the canvas:
+///
+/// ```js
+/// window.dispatchEvent(new CustomEvent('gfg:score', { detail: { board: 'score', score: 1200 } }))
+/// ```
+///
+/// That event is the whole contract. There is no URL, request or account
+/// here; on a page with no listener (GitHub Pages, a local build) the event
+/// goes nowhere and the game behaves exactly as it does without it.
+pub struct WindowScoreReporter;
+
+impl WindowScoreReporter {
+    pub fn into_shared() -> Arc<dyn ScoreReporter> {
+        Arc::new(Self)
+    }
+}
+
+impl ScoreReporter for WindowScoreReporter {
+    fn game_ended(&self, score: u64) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let detail = js_sys::Object::new();
+        // A JS number holds every whole number up to 2^53 exactly; scores
+        // (100 per virus) stay far below that.
+        let fields = [
+            ("board", JsValue::from_str(SCORE_BOARD)),
+            ("score", JsValue::from_f64(score as f64)),
+        ];
+        for (key, value) in fields {
+            if js_sys::Reflect::set(&detail, &JsValue::from_str(key), &value).is_err() {
+                return;
+            }
+        }
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&detail);
+        if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict(SCORE_EVENT, &init) {
+            // A listener that throws must not take the game down with it.
+            let _ = window.dispatch_event(&event);
         }
     }
 }

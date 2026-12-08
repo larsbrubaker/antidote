@@ -12,13 +12,13 @@ license = "MIT"
 repository = "https://github.com/larsbrubaker/antidote"
 
 [workspace.dependencies]
-agg-gui = "0.6.0"
-agg-gui-wgpu = "0.8.0"
-agg-gui-shell = "0.8.0"
+agg-gui = "0.8.2"
+agg-gui-wgpu = "0.10.0"
+agg-gui-shell = "0.10.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 web-time = "1"
-box2d-rust = "1.0"
+box2d-rust = "1.4.0"
 
 # ---------------------------------------------------------------------------
 # Local development overrides — see CLAUDE.md "Local development uses agg-gui

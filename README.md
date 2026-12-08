@@ -54,6 +54,18 @@ The best total score ever achieved on this device is saved locally:
 
 No accounts, no network, no syncing across devices.
 
+## Hosting the web build: the score event
+
+When a game ends, the web build tells the page it runs in, once, with that game's final score (the same total the best-score record uses):
+
+```js
+window.addEventListener("gfg:score", (e) => {
+  e.detail; // { board: "score", score: 1200 }
+});
+```
+
+That DOM event is the whole contract. The game makes no request and knows no site or account; a page that doesn't listen (GitHub Pages, a local build) is unaffected, and the native build has nothing to tell. In the code this is the `ScoreReporter` trait in `antidote_core::platform`, called from `GameModel::advance_frame` on entering `Phase::GameOver`; `antidote-wasm` implements it with a `CustomEvent`.
+
 ## Status
 
 | Milestone | Description | State |

@@ -27,16 +27,18 @@ pub mod overlay_stack;
 pub mod paint_util;
 pub mod petri_kit;
 pub mod rotate_overlay;
+#[cfg(test)]
+mod score_report_tests;
 pub mod session_overlays;
 
 use crate::game::state::Phase;
-use crate::platform::{in_memory_settings_store, SettingsStore};
+use crate::platform::{in_memory_settings_store, no_score_reporter, ScoreReporter, SettingsStore};
 pub use canvas_root::fixed_canvas_ux_scale;
 use canvas_root::CanvasRoot;
 use file_overlay::FileOverlay;
 #[cfg(test)]
 use game_model::shared;
-use game_model::{shared_with_store, SharedModel};
+use game_model::{shared_with_services, SharedModel};
 use game_widget::GameWidget;
 use help_overlay::HelpOverlay;
 use hud_widget::HudWidget;
@@ -58,7 +60,18 @@ pub fn build_antidote_app() -> (App, SharedModel) {
 /// store. Returns `(App, SharedModel)` — shells keep the model handle so
 /// they can drive their own per-frame hooks.
 pub fn build_antidote_app_with_store(store: Arc<dyn SettingsStore>) -> (App, SharedModel) {
-    let model: SharedModel = shared_with_store(store);
+    build_antidote_app_with_services(store, no_score_reporter())
+}
+
+/// Build the shared Antidote application with a caller-supplied settings
+/// store and a [`ScoreReporter`] that hears each finished game's final
+/// score. The web shell uses this to tell a hosting page; a shell with
+/// nobody to tell calls [`build_antidote_app_with_store`].
+pub fn build_antidote_app_with_services(
+    store: Arc<dyn SettingsStore>,
+    score_reporter: Arc<dyn ScoreReporter>,
+) -> (App, SharedModel) {
+    let model: SharedModel = shared_with_services(store, score_reporter);
     let fonts = crate::theme::Fonts::load();
     // Interim single-face handle for widgets not yet migrated to per-face
     // `theme::Fonts` fields; SemiBold reads well at label and body sizes.

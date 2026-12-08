@@ -21,8 +21,12 @@ use web_time::Instant;
 
 use crate::consts::{VIRTUAL_HEIGHT, VIRTUAL_WIDTH};
 use crate::game::physics::PhysicsWorld;
-use crate::game::state::World;
-use crate::platform::{in_memory_settings_store, SavedSession, Settings, SettingsStore};
+use crate::game::state::{Phase, World};
+use crate::game::update;
+use crate::platform::{
+    in_memory_settings_store, no_score_reporter, SavedSession, ScoreReporter, Settings,
+    SettingsStore,
+};
 use agg_gui::timestep::FixedTimestep;
 
 /// Which sub-screen of the start-phase main menu is showing. Drives which
@@ -51,6 +55,13 @@ pub struct GameModel {
     /// level / runs out of lives, or starts a fresh game.
     pub settings: Settings,
     settings_store: Arc<dyn SettingsStore>,
+    /// Hears about each finished game (see [`ScoreReporter`]). Does nothing
+    /// unless a shell supplied one through [`GameModel::with_services`].
+    score_reporter: Arc<dyn ScoreReporter>,
+    /// `world.phase` as the previous [`GameModel::advance_frame`] left it.
+    /// Comparing against it is how entering `LevelComplete` / `GameOver` is
+    /// acted on exactly once (see [`GameModel::settle_phase_change`]).
+    last_phase: Option<Phase>,
     /// Which sub-screen of the start menu is showing. `Main` is the default
     /// Play / Resume / Recent scores view; `File` and `Help` are the
     /// dropdown-overlays reached from the top menu bar.
@@ -90,6 +101,15 @@ pub struct GameModel {
 
 impl GameModel {
     pub fn new(settings_store: Arc<dyn SettingsStore>) -> Self {
+        Self::with_services(settings_store, no_score_reporter())
+    }
+
+    /// As [`GameModel::new`], with a platform [`ScoreReporter`] that is told
+    /// each finished game's final score.
+    pub fn with_services(
+        settings_store: Arc<dyn SettingsStore>,
+        score_reporter: Arc<dyn ScoreReporter>,
+    ) -> Self {
         let settings = settings_store.load();
         Self {
             world: World::new(),
@@ -99,6 +119,8 @@ impl GameModel {
             timestep: FixedTimestep::new(),
             settings,
             settings_store,
+            score_reporter,
+            last_phase: None,
             menu_view: MenuView::Main,
             pending_export: false,
             pending_import: false,
@@ -131,6 +153,62 @@ impl GameModel {
         }
     }
 
+    /// Advance the game by `elapsed` wall-clock seconds: run the fixed
+    /// 60 Hz updates that are due, persist a beaten best score, then act on
+    /// a phase the updates just entered. `GameWidget::paint` calls this once
+    /// per frame before drawing.
+    pub fn advance_frame(&mut self, elapsed: f32) {
+        let batch = self.timestep.advance(elapsed);
+        for _ in 0..batch.steps {
+            update::tick(&mut self.world, &mut self.physics, batch.dt);
+        }
+        // Cheap when called every frame — the comparison short-circuits.
+        self.maybe_record_best_score();
+        self.settle_phase_change();
+    }
+
+    /// Act on `world.phase` having changed since the last frame. Each arm
+    /// runs once per entry into its phase: the phase is compared with the
+    /// one the previous frame ended in, and only a tick (or a button) moves
+    /// it on. The comparison + occasional JSON write are negligible next to
+    /// physics + paint.
+    fn settle_phase_change(&mut self) {
+        let phase = self.world.phase;
+        if self.last_phase == Some(phase) {
+            return;
+        }
+        self.last_phase = Some(phase);
+        match phase {
+            // Player just cleared a level. Resume snapshot points at the
+            // level they're *about to* play next, with the current score +
+            // lives carried over. Captured here rather than in
+            // `advance_to_next_level` so a player backing out to the menu
+            // also resumes cleanly.
+            Phase::LevelComplete => {
+                self.settings.saved_session = Some(SavedSession {
+                    level: self.world.level + 1,
+                    total_score: self.world.total_score,
+                    lives: self.world.lives,
+                });
+                self.save_settings();
+            }
+            // Run is over, in the same frame as the tick that decided it:
+            // record the final score in `recent_scores`, drop the snapshot
+            // so the next session starts fresh, and tell the platform. This
+            // is the only place a finished game is announced; the score
+            // cannot rise afterwards (points are only scored while
+            // `Playing`), so one report per game is the whole story.
+            Phase::GameOver => {
+                let score = self.world.total_score;
+                let level = self.world.level;
+                self.record_finished_session(score, level);
+                self.clear_saved_session();
+                self.score_reporter.game_ended(score);
+            }
+            _ => {}
+        }
+    }
+
     /// Flush `settings` to the platform store. Cheap (one JSON serialize +
     /// one filesystem / `localStorage` write); call from any code path that
     /// just mutated `settings`.
@@ -140,7 +218,7 @@ impl GameModel {
 
     /// Persist a new best score if the current session has beaten the
     /// previous record. Cheap when called every frame — the comparison
-    /// short-circuits the common case. Called from `GameWidget::paint`.
+    /// short-circuits the common case. Called from [`GameModel::advance_frame`].
     pub fn maybe_record_best_score(&mut self) {
         if self.world.total_score > self.settings.best_score {
             self.settings.best_score = self.world.total_score;
@@ -171,8 +249,7 @@ impl GameModel {
     }
 
     /// Append a finished session to `recent_scores` and bump `best_score`
-    /// if applicable. Called when a session ends — either via `GameOver` or
-    /// by the player explicitly returning to the menu mid-run.
+    /// if applicable. Called when a session ends via `GameOver`.
     pub fn record_finished_session(&mut self, score: u64, level: u32) {
         if score == 0 {
             return; // Don't pollute the list with zero-score abandons.
@@ -201,4 +278,16 @@ pub fn shared() -> SharedModel {
 /// Constructor that accepts a real settings store from a platform shell.
 pub fn shared_with_store(store: Arc<dyn SettingsStore>) -> SharedModel {
     Rc::new(RefCell::new(GameModel::new(store)))
+}
+
+/// Constructor that accepts a platform shell's settings store and its
+/// [`ScoreReporter`].
+pub fn shared_with_services(
+    store: Arc<dyn SettingsStore>,
+    score_reporter: Arc<dyn ScoreReporter>,
+) -> SharedModel {
+    Rc::new(RefCell::new(GameModel::with_services(
+        store,
+        score_reporter,
+    )))
 }

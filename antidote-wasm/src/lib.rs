@@ -31,8 +31,8 @@ use std::sync::Arc;
 
 use agg_gui::{App, Key, Modifiers, MouseButton};
 use agg_gui_wgpu::WgpuGfxCtx;
-use antidote_core::ui::{build_antidote_app_with_store, game_model::SharedModel};
-use platform::LocalStorageSettingsStore;
+use antidote_core::ui::{build_antidote_app_with_services, game_model::SharedModel};
+use platform::{LocalStorageSettingsStore, WindowScoreReporter};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -61,7 +61,7 @@ struct WgpuInit {
 pub fn start() {
     console_error_panic_hook::set_once();
     // Build the App + SharedModel synchronously so the first render() finds
-    // a populated MODEL. This doesn't need wgpu — `build_antidote_app_with_store`
+    // a populated MODEL. This doesn't need wgpu — `build_antidote_app_with_services`
     // only constructs widgets and the GameModel.
     ensure_app();
     wasm_bindgen_futures::spawn_local(async {
@@ -164,7 +164,10 @@ fn ensure_app() {
         if cell.borrow().is_some() {
             return;
         }
-        let (app, model) = build_antidote_app_with_store(LocalStorageSettingsStore::into_shared());
+        let (app, model) = build_antidote_app_with_services(
+            LocalStorageSettingsStore::into_shared(),
+            WindowScoreReporter::into_shared(),
+        );
         *cell.borrow_mut() = Some(app);
         MODEL.with(|m| *m.borrow_mut() = Some(model));
     });
