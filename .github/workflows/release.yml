@@ -27,4 +27,6 @@ jobs:
       ico: assets/icon/antidote.ico
       png: assets/icon/antidote-1024.png
       uninstall-guid: "{3C681C54-FBBC-4D18-9367-6C702DCCD7CF}"
+      # The bundled fonts' licenses (SIL OFL 1.1) ship beside the app with the README and LICENSE.
+      files: README.md LICENSE assets/Exo2-OFL.txt
       macos-category: public.app-category.arcade-games
