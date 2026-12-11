@@ -21,3 +21,6 @@ agg-gui = { workspace = true, features = ["clipboard"] }
 agg-gui-shell = { workspace = true }
 serde_json = { workspace = true }
 dirs = "5"
+# Panic reports to the MatterHackers CrashReporter, with the user's consent; the release
+# workflow compiles the ingest key in (CRASH_REPORTER_KEY), so other builds never send.
+crash-report = { version = "0.1", features = ["agg-gui"] }

@@ -1,10 +1,17 @@
 //! Native `SettingsStore` impl — JSON file under
-//! `dirs::data_dir()/antidote/settings.json`.
+//! `dirs::data_dir()/antidote/settings.json`. The same folder holds crash
+//! reports ([`data_dir`]).
 
 use antidote_core::platform::{in_memory_settings_store, Settings, SettingsStore};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// The per-user folder Antidote keeps its settings (and crash reports) in, or
+/// `None` when the platform has no data dir (e.g. no `$HOME`).
+pub fn data_dir() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("antidote"))
+}
 
 pub struct FileSettingsStore {
     path: PathBuf,
@@ -12,8 +19,7 @@ pub struct FileSettingsStore {
 
 impl FileSettingsStore {
     pub fn new() -> Option<Self> {
-        let mut p = dirs::data_dir()?;
-        p.push("antidote");
+        let mut p = data_dir()?;
         let _ = fs::create_dir_all(&p);
         p.push("settings.json");
         Some(Self { path: p })

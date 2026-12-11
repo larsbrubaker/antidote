@@ -25,13 +25,25 @@ use agg_gui::{App, Size};
 use agg_gui_shell::{
     run, Frame, RedrawPolicy, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx,
 };
-use antidote_core::ui::{build_antidote_app_with_store, game_model::SharedModel};
+use antidote_core::platform::no_score_reporter;
+use antidote_core::ui::{build_antidote_app_with, game_model::SharedModel};
 
 mod platform;
 
 use platform::FileSettingsStore;
 
 fn main() -> Result<(), ShellError> {
+    // First, so a panic anywhere after this is saved for the next start. Reports
+    // go beside the settings; release builds carry the ingest key
+    // (CRASH_REPORTER_KEY, the release workflow's secret), other builds keep
+    // reports but never send them. No data dir means no reports.
+    let reporter = platform::data_dir().map(|dir| {
+        crash_report::install(crash_report::Config::new(
+            env!("CARGO_PKG_VERSION"),
+            option_env!("CRASH_REPORTER_KEY"),
+            dir,
+        ))
+    });
     let config = ShellConfig::new("Antidote")
         .with_logical_size(800.0, 600.0)
         // Continuous animation — the game redraws every frame, matching the
@@ -39,8 +51,26 @@ fn main() -> Result<(), ShellError> {
         .with_redraw_policy(RedrawPolicy::Continuous)
         .with_device_label("antidote-native-wgpu");
 
-    run(config, |_init| {
-        let (app, model) = build_antidote_app_with_store(FileSettingsStore::into_shared());
+    run(config, move |_init| {
+        // Reports a previous run left: send them, or ask once (the answer is remembered).
+        let mut overlays = Vec::new();
+        if let Some(reporter) = &reporter {
+            match reporter.next_step() {
+                crash_report::NextStep::Send => reporter.send_pending(),
+                crash_report::NextStep::Ask(count) => overlays.push(crash_report::prompt::sheet(
+                    reporter,
+                    "Antidote",
+                    count,
+                    antidote_core::theme::Fonts::load().medium,
+                )),
+                crash_report::NextStep::Nothing => {}
+            }
+        }
+        let (app, model) = build_antidote_app_with(
+            FileSettingsStore::into_shared(),
+            no_score_reporter(),
+            overlays,
+        );
         let host = AntidoteHost {
             model,
             frame_count: 0,

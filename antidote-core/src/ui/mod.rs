@@ -71,6 +71,17 @@ pub fn build_antidote_app_with_services(
     store: Arc<dyn SettingsStore>,
     score_reporter: Arc<dyn ScoreReporter>,
 ) -> (App, SharedModel) {
+    build_antidote_app_with(store, score_reporter, Vec::new())
+}
+
+/// [`build_antidote_app_with_services`] with `overlays` stacked above the
+/// game: sheets a shell owns, such as the native shell's crash-report prompt
+/// (the crash reporter is native-only, so the core does not depend on it).
+pub fn build_antidote_app_with(
+    store: Arc<dyn SettingsStore>,
+    score_reporter: Arc<dyn ScoreReporter>,
+    overlays: Vec<Box<dyn agg_gui::Widget>>,
+) -> (App, SharedModel) {
     let model: SharedModel = shared_with_services(store, score_reporter);
     let fonts = crate::theme::Fonts::load();
 
@@ -104,9 +115,16 @@ pub fn build_antidote_app_with_services(
     // CanvasRoot places it and paints the letterbox bars. Shells keep the
     // scale right by feeding `fixed_canvas_ux_scale` into `set_ux_scale` on
     // resize.
-    let root = CanvasRoot::new(Box::new(stack));
+    let mut root: Box<dyn agg_gui::Widget> = Box::new(CanvasRoot::new(Box::new(stack)));
+    if !overlays.is_empty() {
+        let mut over = agg_gui::Stack::new().add(root);
+        for overlay in overlays {
+            over = over.add(overlay);
+        }
+        root = Box::new(over);
+    }
 
-    let mut app = App::new(Box::new(root));
+    let mut app = App::new(root);
 
     let key_model = model.clone();
     app.set_global_key_handler(move |key, _mods| on_global_key(&key_model, &key));
