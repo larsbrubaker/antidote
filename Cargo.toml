@@ -12,9 +12,9 @@ license = "MIT"
 repository = "https://github.com/larsbrubaker/antidote"
 
 [workspace.dependencies]
-agg-gui = "0.8.2"
-agg-gui-wgpu = "0.10.1"
-agg-gui-shell = "0.10.1"
+agg-gui = "0.9.0"
+agg-gui-wgpu = "0.11.0"
+agg-gui-shell = "0.11.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 web-time = "1"
