@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "antidote-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agg-gui",
  "box2d-rust",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "antidote-native"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agg-gui",
  "agg-gui-shell",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "antidote-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "agg-gui",
  "agg-gui-wgpu",
